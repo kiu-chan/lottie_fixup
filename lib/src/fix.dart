@@ -51,8 +51,9 @@ class FixResult {
 /// oriented along the position they just baked — removes the layer effects
 /// `lottie` ignores, once no expression is left to read them, and finally
 /// extends layers that miss a frame at either end of their precomp's
-/// time-remapped cycle, once a looping time remap is real keyframes. Safe to
-/// call repeatedly.
+/// time-remapped cycle, once a looping time remap is real keyframes. Last,
+/// it repairs any keyframes the bakes left that `lottie` couldn't draw
+/// (see [SanitizeResult.tooSmallMovesSnapped]). Safe to call repeatedly.
 ///
 /// [options] toggles the parts of the property-expression pass that are
 /// approximations or judgment calls rather than an exact match to After
@@ -68,7 +69,9 @@ FixResult fix(
   final effects = stripUnsupportedEffects(doc);
   final timeRemapGaps = closeTimeRemapGaps(doc);
   return FixResult(
-    sanitize: sanitize,
+    // Baked keyframes can hold the same drawing crashes sanitize repairs in
+    // the input, so those repairs run once more on the result.
+    sanitize: repairDegeneratePathsAgain(sanitize, doc),
     bake: bake,
     propertyBake: propertyBake,
     autoOrient: autoOrient,

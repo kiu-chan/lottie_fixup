@@ -347,6 +347,11 @@ List<String> _sanitizeRepairs(SanitizeResult sanitize) => [
   if (sanitize.precompCycleLayersRemoved > 0)
     '${sanitize.precompCycleLayersRemoved} precomp loop(s)',
   if (sanitize.malformedVersionFixed > 0) 'a malformed version string',
+  if (sanitize.tooSmallMovesSnapped > 0)
+    '${sanitize.tooSmallMovesSnapped} move(s) too small to measure',
+  if (sanitize.zeroRadiusPolygonsFixed > 0)
+    '${sanitize.zeroRadiusPolygonsFixed} rounded polygon(s) with a zero '
+        'radius',
 ];
 
 /// "3 layer effect(s) (Slider Control, Tint)", or "1 empty layer effect

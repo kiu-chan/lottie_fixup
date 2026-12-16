@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:lottie_fixup/src/fixup_decoder.dart' show decodeFixed;
 
 /// Draws [composition] at [progress] onto a throwaway canvas.
 void _drawAt(LottieComposition composition, double progress) {
@@ -12,6 +14,9 @@ void _drawAt(LottieComposition composition, double progress) {
 }
 
 void main() {
+  // lottie loads a dotLottie's images through Flutter's image pipeline.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('fixes a raw, unbaked After Effects export at load time', () async {
     // Simulates a raw Bodymovin export: 1 shape layer using loopOut('cycle')
     // on position (only 2 keyframes for a short cycle) + 1 audio layer
@@ -384,4 +389,139 @@ void main() {
       }
     },
   );
+
+  group('other formats', () {
+    // A layer lottie can't load as-is (an audio layer), next to a shape
+    // layer: the decoder must have fixed the animation it parses.
+    Map<String, dynamic> broken() => {
+      'v': '5.7.0',
+      'fr': 30,
+      'ip': 0,
+      'op': 30,
+      'w': 100,
+      'h': 100,
+      'assets': [
+        {'id': 'image_0', 'w': 1, 'h': 1, 'u': 'images/', 'p': 'img_0.png'},
+      ],
+      'layers': [
+        {'ty': 6, 'ind': 1, 'nm': 'audio', 'ip': 0, 'op': 30, 'st': 0},
+        {
+          'ty': 2,
+          'ind': 2,
+          'nm': 'image',
+          'refId': 'image_0',
+          'ip': 0,
+          'op': 30,
+          'st': 0,
+          'ks': <String, dynamic>{},
+        },
+      ],
+    };
+    // A 1x1 PNG.
+    final png = base64.decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9Q'
+      'DwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+
+    List<int> dotLottie(Map<String, dynamic> animation) {
+      final json = utf8.encode(jsonEncode(animation));
+      final manifest = utf8.encode('{"animations":[{"id":"a"}]}');
+      return ZipEncoder().encode(
+        Archive()
+          ..addFile(ArchiveFile('manifest.json', manifest.length, manifest))
+          ..addFile(ArchiveFile('animations/a.json', json.length, json))
+          ..addFile(ArchiveFile('images/img_0.png', png.length, png)),
+      );
+    }
+
+    test('fixes a dotLottie archive and still loads its images', () async {
+      final bytes = dotLottie(broken());
+      await expectLater(
+        LottieComposition.fromBytes(bytes),
+        throwsA(anything),
+        reason: 'lottie alone fails on the audio layer',
+      );
+
+      final composition = await fixupLottieDecoder(bytes);
+
+      expect(composition!.layers, hasLength(1));
+      expect(composition.images['image_0']!.loadedImage, isNotNull);
+      _drawAt(composition, 0.5);
+    });
+
+    test('fixes a gzipped Telegram sticker', () async {
+      final animation = broken()..['assets'] = <dynamic>[];
+      (animation['layers'] as List).removeLast();
+      (animation['layers'] as List).add({
+        'ty': 4,
+        'ind': 2,
+        'nm': 'shape',
+        'ip': 0,
+        'op': 30,
+        'st': 0,
+        'ks': <String, dynamic>{},
+        'shapes': <dynamic>[],
+      });
+      final bytes = GZipEncoder().encode(utf8.encode(jsonEncode(animation)));
+
+      final composition = await fixupLottieDecoder(bytes);
+
+      expect(composition!.layers, hasLength(1));
+    });
+
+    group('when fixing fails', () {
+      FixResult failing(
+        Map<String, dynamic> doc, {
+        BakeOptions options = const BakeOptions(),
+      }) => throw StateError('a bug in the fix');
+
+      final clean = {
+        'v': '5.7.0',
+        'fr': 30,
+        'ip': 0,
+        'op': 30,
+        'w': 100,
+        'h': 100,
+        'layers': [
+          {
+            'ty': 4,
+            'ind': 1,
+            'nm': 'shape',
+            'ip': 0,
+            'op': 30,
+            'st': 0,
+            'ks': <String, dynamic>{},
+            'shapes': <dynamic>[],
+          },
+        ],
+      };
+
+      test('loads the animation as lottie would', () async {
+        final composition = await decodeFixed(
+          utf8.encode(jsonEncode(clean)),
+          const BakeOptions(),
+          fixer: failing,
+        );
+
+        expect(composition!.layers, hasLength(1));
+      });
+
+      test('loads a dotLottie archive as lottie would', () async {
+        final composition = await decodeFixed(
+          dotLottie(clean),
+          const BakeOptions(),
+          fixer: failing,
+        );
+
+        expect(composition!.layers, hasLength(1));
+      });
+
+      test("throws lottie's own error when it can't load it either", () async {
+        await expectLater(
+          decodeFixed(utf8.encode('[1, 2]'), const BakeOptions()),
+          throwsA(anything),
+        );
+      });
+    });
+  });
 }

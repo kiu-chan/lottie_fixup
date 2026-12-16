@@ -140,9 +140,11 @@ TimeRemapGapResult closeTimeRemapGaps(Map<String, dynamic> doc) {
   final values = <double>[];
   for (final k in tm['k'] as List) {
     if (k is! Map) continue;
-    final s = k['s'];
-    final v = s is List && s.isNotEmpty ? s.first : s;
-    if (v is num) values.add(v * fr);
+    // `e` too: in Bodymovin's legacy keyframes the last value is only there.
+    for (final value in [k['s'], k['e']]) {
+      final v = value is List && value.isNotEmpty ? value.first : value;
+      if (v is num) values.add(v * fr);
+    }
   }
   if (values.length < 2) return null;
   final lo = values.reduce(math.min);

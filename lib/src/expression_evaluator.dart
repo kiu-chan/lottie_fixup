@@ -6,7 +6,12 @@
 /// `transform.<prop>`) — both plus `.valueAtTime(t)` — the `Math.*`
 /// namespace, `value` (the property's own pre-expression value), array
 /// literals, and the `random`/`wiggle`/`linear`/`ease`/`easeIn`/`easeOut`/
-/// `clamp`/`add`/`sub`/`mul`/`div`/`posterizeTime`/`seedRandom` builtins.
+/// `clamp`/`add`/`sub`/`mul`/`div`/`posterizeTime`/`seedRandom` builtins —
+/// plus what Bodymovin rewrites an expression into: its operator helpers
+/// (`$bm_sum`/`$bm_sub`/`$bm_mul`/`$bm_div`/`$bm_mod`/`$bm_neg`,
+/// `$bm_isInstanceOfArray`) and `$bm_transform` for a bare `position`/
+/// `scale`/`anchorPoint`/`rotation`. Arithmetic on arrays follows After
+/// Effects: a number added to an array only changes its first element.
 ///
 /// This is deliberately not a general JavaScript interpreter — no loops or
 /// user-defined functions — just enough grammar to cover the statement
@@ -16,6 +21,8 @@
 library;
 
 import 'dart:math';
+
+import 'property_sampler.dart';
 
 /// Thrown for anything this evaluator doesn't understand: an unknown
 /// identifier/function, a malformed reference, or a syntax error. Callers
@@ -457,7 +464,10 @@ class _Parser {
     if (_current.type == 'ident') {
       final name = _current.text;
       _pos++;
-      return IdentNode(name);
+      // Bodymovin rewrites a bare `position`/`scale`/`anchorPoint`/
+      // `rotation` into `$bm_transform.position`, which is just the layer's
+      // own transform.
+      return IdentNode(name == r'$bm_transform' ? 'transform' : name);
     }
     if (_isPunct('(')) {
       _pos++;
@@ -625,37 +635,15 @@ Map<String, dynamic>? findLayer(
   return null;
 }
 
-/// Samples a raw Lottie property map (`{"a":0,"k":...}` or `{"a":1,"k":[
-/// keyframes]}`) at time [t] (in frames). Uses linear interpolation between
-/// keyframes — not the original bezier easing — since this is only used to
-/// resolve a cross-layer reference combined with other arithmetic; a bare
-/// reference is copied exactly by [bakePropertyExpressions] instead of going
-/// through this sampler.
-List<num> sampleRawProperty(Map<String, dynamic> prop, num t) {
-  final k = prop['k'];
-  if (prop['a'] != 1 || k is! List || k.isEmpty || k.first is! Map) {
-    return k is List ? k.cast<num>() : [k as num];
-  }
-  final keyframes = k.cast<Map<String, dynamic>>();
-  List<num> valueOf(Map<String, dynamic> kf) =>
-      kf['s'] is List ? (kf['s'] as List).cast<num>() : [kf['s'] as num];
-
-  if (t <= (keyframes.first['t'] as num)) return valueOf(keyframes.first);
-  if (t >= (keyframes.last['t'] as num)) return valueOf(keyframes.last);
-  for (var i = 0; i < keyframes.length - 1; i++) {
-    final a = keyframes[i];
-    final b = keyframes[i + 1];
-    final ta = a['t'] as num;
-    final tb = b['t'] as num;
-    if (t >= ta && t <= tb) {
-      final f = tb == ta ? 0 : (t - ta) / (tb - ta);
-      final sa = valueOf(a);
-      final sb = valueOf(b);
-      return [for (var d = 0; d < sa.length; d++) sa[d] + (sb[d] - sa[d]) * f];
-    }
-  }
-  return valueOf(keyframes.last);
-}
+/// Samples a raw Lottie property map (`{"a":0,"k":...}`, `{"a":1,"k":[
+/// keyframes]}`, or a position with separated dimensions) at time [t] (in
+/// frames), the way After Effects evaluates it: with its holds, easing and
+/// motion path — see [sampleProperty]. Used for an expression's `value` on
+/// an already-keyframed property and for a cross-layer reference combined
+/// with other arithmetic; a bare reference is copied exactly by
+/// [bakePropertyExpressions] instead of going through this sampler.
+List<num> sampleRawProperty(Map<String, dynamic> prop, num t) =>
+    sampleProperty(prop, t);
 
 num _asNum(dynamic v) {
   if (v is num) return v;
@@ -698,33 +686,83 @@ bool _compare(String op, dynamic l, dynamic r) {
   throw ExpressionEvalError('cannot compare these operand types with "$op"');
 }
 
+/// Arithmetic as After Effects does it on numbers and arrays — the same rules
+/// as lottie-web's `$bm_sum`/`$bm_sub`/`$bm_mul`/`$bm_div`/`$bm_mod`, which
+/// Bodymovin rewrites every `+ - * / %` into: adding or subtracting a number
+/// to an array only changes its first element (`position + 10` moves along
+/// x), two arrays combine element by element (the longer one's extra
+/// elements kept as they are), and an array multiplies or divides by a
+/// number element by element. `%` is JavaScript's remainder, which keeps the
+/// sign of the dividend.
 dynamic _applyBinary(String op, dynamic l, dynamic r) {
-  if (l is num && r is num) {
-    return switch (op) {
-      '+' => l + r,
-      '-' => l - r,
-      '*' => l * r,
-      '/' => l / r,
-      '%' => l % r,
-      _ => throw ExpressionEvalError('unknown operator "$op"'),
-    };
-  }
-  if (l is List<num> && r is List<num>) {
-    if (l.length != r.length) {
-      throw ExpressionEvalError('vector length mismatch');
-    }
-    return [
-      for (var i = 0; i < l.length; i++) _applyBinary(op, l[i], r[i]) as num,
-    ];
-  }
-  if (l is List<num> && r is num) {
-    return [for (final v in l) _applyBinary(op, v, r) as num];
-  }
-  if (l is num && r is List<num>) {
-    return [for (final v in r) _applyBinary(op, l, v) as num];
+  if (l is num && r is num) return _numberOp(op, l, r);
+  final left = _numberList(l);
+  final right = _numberList(r);
+  switch (op) {
+    case '+' || '-':
+      if (left != null && r is num && left.isNotEmpty) {
+        return [_numberOp(op, left.first, r), ...left.skip(1)];
+      }
+      if (l is num && right != null && right.isNotEmpty) {
+        return [_numberOp(op, l, right.first), ...right.skip(1)];
+      }
+      if (left != null && right != null) {
+        return [
+          for (var i = 0; i < max(left.length, right.length); i++)
+            if (i < left.length && i < right.length)
+              _numberOp(op, left[i], right[i])
+            else
+              i < left.length ? left[i] : right[i],
+        ];
+      }
+    case '*' || '/':
+      if (left != null && r is num) {
+        return [for (final v in left) _numberOp(op, v, r)];
+      }
+      if (l is num && right != null) {
+        return [for (final v in right) _numberOp(op, l, v)];
+      }
   }
   throw ExpressionEvalError('unsupported operand types for "$op"');
 }
+
+num _numberOp(String op, num l, num r) => switch (op) {
+  '+' => l + r,
+  '-' => l - r,
+  '*' => l * r,
+  '/' => l / r,
+  '%' => l.toDouble().remainder(r.toDouble()),
+  _ => throw ExpressionEvalError('unknown operator "$op"'),
+};
+
+/// [v] as a list of numbers, or null when it isn't one.
+List<num>? _numberList(dynamic v) =>
+    v is List && v.every((e) => e is num) ? List<num>.from(v) : null;
+
+/// `-v` for a number, or each element of an array negated (`$bm_neg`).
+dynamic _negate(dynamic v) {
+  if (v is num) return -v;
+  final list = _numberList(v);
+  if (list != null) return [for (final e in list) -e];
+  throw ExpressionEvalError('cannot negate $v');
+}
+
+/// The operator each arithmetic helper applies: After Effects' own vector
+/// functions and lottie-web's, plus the `$bm_` names Bodymovin rewrites the
+/// `+ - * / %` operators into.
+const _arithmeticHelpers = {
+  'add': '+',
+  'sum': '+',
+  r'$bm_sum': '+',
+  'sub': '-',
+  r'$bm_sub': '-',
+  'mul': '*',
+  r'$bm_mul': '*',
+  'div': '/',
+  r'$bm_div': '/',
+  'mod': '%',
+  r'$bm_mod': '%',
+};
 
 dynamic _lerp(dynamic a, dynamic b, num f) {
   if (a is num && b is num) return a + (b - a) * f;
@@ -868,7 +906,7 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
       throw ExpressionEvalError('unknown identifier "${id.name}"');
     case UnaryNode u:
       final v = _force(_eval(u.operand, ctx, vars), ctx);
-      return u.op == '!' ? !_truthy(v) : -_asNum(v);
+      return u.op == '!' ? !_truthy(v) : _negate(v);
     case BinaryNode b:
       return _applyBinary(
         b.op,
@@ -1046,25 +1084,33 @@ dynamic _resolveCall(
           final maxV = _force(_eval(call.args[2], ctx, vars), ctx);
           return _clamp(value, minV, maxV);
         }
-      case 'add':
-      case 'sub':
-      case 'mul':
-      case 'div':
+      case final name when _arithmeticHelpers.containsKey(name):
         {
           if (call.args.length != 2) {
-            throw ExpressionEvalError(
-              '${callee.name}() expects exactly two arguments',
-            );
+            throw ExpressionEvalError('$name() expects exactly two arguments');
           }
           final a = _force(_eval(call.args[0], ctx, vars), ctx);
           final b = _force(_eval(call.args[1], ctx, vars), ctx);
-          final op = const {
-            'add': '+',
-            'sub': '-',
-            'mul': '*',
-            'div': '/',
-          }[callee.name]!;
-          return _applyBinary(op, a, b);
+          return _applyBinary(_arithmeticHelpers[name]!, a, b);
+        }
+      case r'$bm_neg':
+        {
+          if (call.args.length != 1) {
+            throw ExpressionEvalError(
+              r'$bm_neg() expects exactly one argument',
+            );
+          }
+          return _negate(_force(_eval(call.args.single, ctx, vars), ctx));
+        }
+      case r'$bm_isInstanceOfArray':
+        {
+          // Bodymovin's rewrite of `x instanceof Array`.
+          if (call.args.length != 1) {
+            throw ExpressionEvalError(
+              r'$bm_isInstanceOfArray() expects exactly one argument',
+            );
+          }
+          return _force(_eval(call.args.single, ctx, vars), ctx) is List;
         }
       case 'posterizeTime':
         {

@@ -1,5 +1,24 @@
-import 'package:lottie_fixup/lottie_fixup.dart';
+import 'dart:convert';
+import 'dart:ui';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lottie/lottie.dart';
+import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:lottie_fixup/src/property_sampler.dart';
+
+/// A shape layer whose rotation is [rotation].
+Map<String, dynamic> _layer(
+  Map<String, dynamic> rotation, {
+  required int ind,
+}) => {
+  'ty': 4,
+  'ind': ind,
+  'ip': -40,
+  'op': 150,
+  'st': 0,
+  'ks': {'r': rotation},
+  'shapes': <dynamic>[],
+};
 
 Map<String, dynamic> _property(
   List<Map<String, dynamic>> keyframes,
@@ -691,6 +710,127 @@ void main() {
 
       expect(result.propertiesBaked, 0);
       expect(result.skippedExpressions, ["loopOut('cycle')"]);
+    });
+
+    group("on Bodymovin's legacy keyframes", () {
+      // Each keyframe carries its own end value `e`; the last one only marks
+      // where the one before it ends.
+      List<Map<String, dynamic>> legacy() => [
+        {
+          't': 0,
+          's': [0],
+          'e': [90],
+          'o': {
+            'x': [0.42],
+            'y': [0],
+          },
+          'i': {
+            'x': [0.58],
+            'y': [1],
+          },
+        },
+        {
+          't': 30,
+          's': [90],
+          'e': [180],
+          'o': {
+            'x': [0.42],
+            'y': [0],
+          },
+          'i': {
+            'x': [0.58],
+            'y': [1],
+          },
+        },
+        {'t': 60},
+      ];
+      // The same animation in the current shape.
+      List<Map<String, dynamic>> current() => [
+        for (final kf in legacy()) {...kf..remove('e')},
+      ]..last['s'] = [180];
+
+      for (final call in [
+        "loopOut('cycle')",
+        "loopOut('pingpong')",
+        "loopOut('offset')",
+        "loopOut('continue')",
+        "loopIn('cycle')",
+        "loopOutDuration('cycle', 3)",
+      ]) {
+        test('bakes $call as it does the current shape', () {
+          final old = _property(legacy(), call);
+          final now = _property(current(), call);
+          final doc = {
+            'v': '5.0.1',
+            'fr': 30,
+            'ip': -40,
+            'op': 150,
+            'w': 100,
+            'h': 100,
+            'layers': [_layer(old, ind: 1), _layer(now, ind: 2)],
+          };
+
+          expect(bakeLoopExpressions(doc).propertiesBaked, 2);
+
+          final k = old['k'] as List;
+          expect(jsonEncode(k), isNot(contains('null')));
+          expect(k.where((kf) => (kf as Map)['s'] == null), isEmpty);
+          for (var frame = -40; frame <= 150; frame += 5) {
+            expect(
+              sampleProperty(old, frame),
+              sampleProperty(now, frame),
+              reason: 'frame $frame',
+            );
+          }
+          // And lottie plays what was baked.
+          final composition = LottieComposition.parseJsonBytes(
+            utf8.encode(jsonEncode(doc)),
+          );
+          final drawable = LottieDrawable(composition);
+          for (final progress in [0.0, 0.3, 0.6, 0.99]) {
+            drawable
+              ..setProgress(progress)
+              ..draw(
+                Canvas(PictureRecorder()),
+                const Rect.fromLTWH(0, 0, 100, 100),
+              );
+          }
+        });
+      }
+
+      test('leave a property they cannot bake as it was', () {
+        final prop = _property(legacy(), "loopOut('wobble')");
+        final before = jsonEncode(prop['k']);
+
+        expect(bakeLoopExpressions({'op': 90, 'nested': prop}).changed, false);
+        expect(jsonEncode(prop['k']), before);
+      });
+    });
+
+    test("pingpong plays a hold keyframe backward as After Effects does", () {
+      final prop = _property([
+        {
+          't': 0,
+          's': [0],
+          'h': 1,
+        },
+        {
+          't': 10,
+          's': [90],
+        },
+      ], "loopOut('pingpong')");
+
+      bakeLoopExpressions({'op': 40, 'nested': prop});
+
+      // Forward: 0 held, then 90 at frame 10. Backward from there: the hold
+      // shows its 0 right after the turn, not a slide from 90.
+      expect(sampleProperty(prop, 9), [0]);
+      expect(sampleProperty(prop, 10), [90]);
+      expect(sampleProperty(prop, 11), [0]);
+      expect(sampleProperty(prop, 19), [0]);
+      expect(sampleProperty(prop, 25), [0]);
+      expect(sampleProperty(prop, 30), [90]);
+      expect(sampleProperty(prop, 31), [0]);
     });
 
     test('is a no-op on an already-baked document', () {

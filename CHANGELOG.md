@@ -8,6 +8,46 @@
   still, so a layer pausing mid-path snapped back to its unrotated angle.
   A keyframe whose next keyframe has no value to lend still crashes
   `lottie` and is still held.
+- **Fixed `fix` breaking files that played before it ran:**
+  - Baking a loop expression (`loopOut()`, `loopIn()` and their duration
+    variants) on a file from Bodymovin before 5.5, whose keyframes carry
+    their own end value `e` and whose last keyframe is only a time, wrote
+    keyframes with no value or `"s": null`. A file that played, just
+    without looping, crashed once fixed, including through
+    `fixupLottieDecoder`. These keyframes are now read the way `lottie`
+    reads them, and `'offset'`/`'continue'` now bake on them too.
+  - An expression made only of a reference to another layer's position
+    with separated dimensions (`thisComp.layer('Null').transform.position`)
+    was baked as `{"a": null, "k": null}`, which crashed `lottie`. That
+    position is now sampled.
+- **Bakes expressions as Bodymovin exports them.** Bodymovin rewrites
+  `+ - * / %` into `$bm_sum`/`$bm_sub`/`$bm_mul`/`$bm_div`/`$bm_mod`,
+  a minus sign into `$bm_neg`, `instanceof Array` into
+  `$bm_isInstanceOfArray`, and a bare `position`/`scale`/`anchorPoint`/
+  `rotation` into `$bm_transform.<property>`. None of these were
+  understood, so any exported expression doing arithmetic (`time * 140`,
+  exported as `$bm_mul(time, 140)`) was reported unsupported, and its
+  property stayed frozen. Arithmetic on arrays now also follows After
+  Effects: a number added to or subtracted from an array changes only its
+  first element (it used to change every element), arrays of different
+  lengths combine element by element, and `%` keeps the dividend's sign.
+- **Samples the value an expression builds on the way After Effects plays
+  it**: an expression's `value` on a keyframed property, and another
+  layer's property it reads, now follow hold keyframes, bezier easing (per
+  dimension when each has its own), the spatial path of a position, legacy
+  keyframes and separated dimensions. They were interpolated linearly
+  between keyframes, which lost the easing of the original motion.
+- **A baked `'pingpong'` loop plays a hold keyframe backward correctly**:
+  running back through a hold, the value now goes to the held one right
+  after the turn, instead of sliding toward it.
+- **`fixupLottieDecoder` reads `.lottie` and `.tgs` files.** It replaces
+  `lottie`'s own decoder, which reads dotLottie and zip archives, but only
+  read plain JSON, so a dotLottie crashed with it. It now fixes the
+  animation inside a dotLottie or zip archive, whose images and fonts still
+  load from the archive, and inside a gzipped Telegram sticker. If fixing
+  fails, the animation loads as `lottie` alone would load it, and the error
+  is printed in debug builds. Adds a dependency on `archive`, which
+  `lottie` already depends on.
 - **Fixed many more crashes on malformed files**, each confirmed by loading
   the file with `lottie` 3.8.2, all in `sanitizeCrashingLayers` (and so
   `fix`, `fixupLottieDecoder` and the CLI):
@@ -44,6 +84,16 @@
     precomp that contains it (a stack overflow) is removed.
   - New `malformedVersionFixed`: a Bodymovin version `lottie` can't parse
     (`"5.7"`, `"5.7.0-beta"`) is padded to three parts or removed.
+  - New `tooSmallMovesSnapped`: a keyframed move along a motion path
+    between two positions float32 can't tell apart (`[10, 20]` to
+    `[10.00000001, 20]`) made `lottie` throw `Bad state: No element` while
+    drawing (lottie-flutter issue #471). The end is snapped onto the start.
+  - New `zeroRadiusPolygonsFixed`: a polygon with rounded corners whose
+    outer radius is 0, always or at a keyframe (one growing from nothing),
+    threw the same error. One that's always a point loses its roundness;
+    one that reaches 0 at a keyframe gets a radius of 0.0001 there.
+  - `fix` runs these two repairs once more after baking expressions, whose
+    keyframes can end up just as degenerate.
   - A text layer whose document data has no keyframes is removed like one
     with no document data (`textLayersMissingDataRemoved`).
   - New `compositionSettingsProblems`, report-only: a frame rate missing or
@@ -52,6 +102,8 @@
   - A property that takes its value from a slot (`sid`) is left alone.
 - All new `SanitizeResult` fields have defaults, so existing constructor
   calls keep compiling. The CLI reports each of them.
+- `closeTimeRemapGaps` reads a time remap's last value in legacy keyframes,
+  where it's only the previous keyframe's `e`.
 
 ## 1.2.2
 

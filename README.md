@@ -37,8 +37,11 @@ ignores, and layers that blink out once per time-remapped loop.
     segments; a gradient asking for more color stops than it holds is
     lowered to what it holds; a separated-dimensions position missing an
     axis gets a `0` one; numbers written as strings (`"k": "100"`) become
-    numbers; and a malformed Bodymovin version (`"v": "5.7"`) is padded or
-    dropped.
+    numbers; a malformed Bodymovin version (`"v": "5.7"`) is padded or
+    dropped; a move between two positions too close for `lottie` to
+    measure (`Bad state: No element`, lottie-flutter issue #471) holds
+    still instead; and a rounded polygon whose radius is 0 gets one it can
+    draw. These last two are checked again after expressions are baked.
   - **Loops broken**: a layer parented to itself or a loop of parents
     (`lottie` walks the chain forever — the app hangs until it runs out of
     memory) loses the link closing the loop, and a precomp layer leading
@@ -55,16 +58,17 @@ ignores, and layers that blink out once per time-remapped loop.
   Effects.
 - **Bakes `loopOut()`/`loopIn()` expressions** into real keyframes, so
   looping animations don't freeze after their first cycle (`lottie` doesn't
-  execute expressions). All four After Effects loop modes are supported in
+  execute expressions), from current and pre-5.5 Bodymovin exports alike. All four After Effects loop modes are supported in
   both directions — `'cycle'`, `'pingpong'`, `'offset'`, `'continue'` — the
   latter two on any numeric property (position, scale, rotation, opacity...)
   — plus the duration-based `loopOutDuration()`/`loopInDuration()` variants
   in `'cycle'`/`'pingpong'` mode.
-- **Bakes other expressions**, on a never-animated property *or* one that's
-  already keyframed (the expression's result is authoritative, same as After
-  Effects — the original curve is only available through `value`/
-  `valueAtTime()`): continuous `time`-based motion (e.g. `time * 180` for
-  constant rotation), `if`/`else` branching with comparisons/booleans, local
+- **Bakes other expressions**, written by hand or the way Bodymovin
+  exports them (`$bm_mul(time, 180)`), on a never-animated property *or*
+  one that's already keyframed (the expression's result is authoritative,
+  same as After Effects — the original curve, easing and holds included, is
+  only available through `value`/`valueAtTime()`): continuous `time`-based
+  motion (e.g. `time * 180` for constant rotation), `if`/`else` branching with comparisons/booleans, local
   `var` bindings, cross-layer links
   (`thisComp.layer('Name').transform.position`, across all transform
   properties including `skew`/`skewAxis`, copied exactly when that's the
@@ -132,8 +136,11 @@ import 'package:lottie_fixup/lottie_fixup.dart';
 Lottie.asset('assets/character.json', decoder: fixupLottieDecoder)
 ```
 
-Safe to apply unconditionally, even to files already fixed ahead of
-time — `fix` is a no-op when there's nothing left to do. This adds a JSON
+It reads plain JSON, dotLottie (`.lottie`) archives, whose images and fonts
+still load from the archive, and Telegram stickers (`.tgs`). Safe to apply
+unconditionally, even to files already fixed ahead of time — `fix` is a
+no-op when there's nothing left to do — and if fixing a file ever fails, it
+loads as `lottie` alone would load it. This adds a JSON
 decode/walk/re-encode once per composition load, not per frame. For larger
 files, pass `backgroundLoading: true` to move that work off the UI isolate:
 

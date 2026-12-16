@@ -15,7 +15,8 @@
 /// additionally require every keyframe's value to be a plain numeric list
 /// (position/scale/rotation/opacity, not a shape path or other structured
 /// value), since baking them means doing arithmetic on the values
-/// themselves.
+/// themselves. Keyframes in Bodymovin's legacy shape, each carrying its own
+/// end value (`e`), are read the way `lottie` reads them.
 ///
 /// Not supported (left untouched, reported via [BakeResult.skippedExpressions]):
 /// `'offset'`/`'continue'` on a non-numeric value, any expression that calls
@@ -146,7 +147,7 @@ void _walk(
 bool _bakeMatchedLoop(
   Map<String, dynamic> node,
   String expr,
-  List<dynamic> k,
+  List<dynamic> original,
   num start,
   num end,
   num fr,
@@ -154,6 +155,8 @@ bool _bakeMatchedLoop(
 ) {
   final matches = _loopCall.allMatches(expr).toList();
   final durationMatches = _loopDurationCall.allMatches(expr).toList();
+  // Worked on as a copy, so a property that isn't baked stays as it was.
+  final k = _modernized(original);
 
   // Anything other than exactly one loop call of one kind — none (not a
   // loop expression at all), or more than one (e.g. loopIn and loopOut
@@ -167,6 +170,7 @@ bool _bakeMatchedLoop(
       _ => false,
     };
     if (!supported) return false;
+    node['k'] = k;
     loopCounts.add(
       _bakeProperty(node, start, end, forward: forward, mode: mode),
     );
@@ -195,6 +199,7 @@ bool _bakeMatchedLoop(
         ? (tEnd - durationFrames) < t0
         : (t0 + durationFrames) > tEnd;
     if (!feasible) return false;
+    node['k'] = k;
     loopCounts.add(
       _bakeProperty(
         node,
@@ -210,6 +215,31 @@ bool _bakeMatchedLoop(
 
   return false;
 }
+
+/// A copy of [keyframes] in the shape the rest of this file reads, where a
+/// segment ends on the next keyframe's `s`. Bodymovin's legacy exports
+/// instead give each keyframe its own end value `e`, and the last keyframe
+/// only a time: each `e` becomes the next keyframe's `s` when that has none,
+/// and goes once the two match. `lottie` plays both shapes the same.
+List<dynamic> _modernized(List<dynamic> keyframes) {
+  final copy = [for (final kf in keyframes) _deepCopy(kf)];
+  for (var i = 0; i < copy.length - 1; i++) {
+    final kf = copy[i];
+    final next = copy[i + 1];
+    if (kf is! Map || next is! Map || !kf.containsKey('e')) continue;
+    next['s'] ??= _deepCopy(kf['e']);
+    if (_jsonEquals(kf['e'], next['s'])) kf.remove('e');
+  }
+  return copy;
+}
+
+dynamic _deepCopy(dynamic value) => switch (value) {
+  Map() => <String, dynamic>{
+    for (final e in value.entries) '${e.key}': _deepCopy(e.value),
+  },
+  List() => [for (final e in value) _deepCopy(e)],
+  _ => value,
+};
 
 /// Whether every keyframe's `s` is a plain list of numbers — the shape
 /// `'offset'`/`'continue'` need in order to do arithmetic on the values.
@@ -583,6 +613,18 @@ List<Map<String, dynamic>> _reverseSegment(
       's': src['s'],
     };
     final j = n - 2 - i;
+    if (j >= 0 && keyframes[j]['h'] == 1) {
+      // Played backward, a hold segment shows the value it holds as soon
+      // as it starts, not at its end: the value at the turning point
+      // itself, then straight to the held one.
+      out.add({...kf, 'h': 1});
+      out.add({
+        't': (kf['t'] as num) + loopGap,
+        's': keyframes[j]['s'],
+        'h': 1,
+      });
+      continue;
+    }
     if (j >= 0) {
       // A keyframe missing 'i'/'o' (no easing recorded — effectively
       // linear) isn't something real AE exports normally do, but isn't

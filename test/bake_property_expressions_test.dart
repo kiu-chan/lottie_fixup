@@ -562,14 +562,12 @@ void main() {
     });
 
     test(
-      'a malformed cross-layer target property is reported, not crashed on',
+      'a cross-layer target keyframed without "a" is read like lottie does',
       () {
         final driver = _layer('Driver', {
-          // Malformed: 'a' is missing (a well-formed export always has it
-          // set to 1 alongside a keyframe list) but 'k' is still shaped
-          // like keyframes, not a raw number — exactly the kind of
-          // unexpected shape this package must degrade gracefully on
-          // instead of crashing the whole file over.
+          // No 'a' (a well-formed export always has it set to 1 alongside a
+          // keyframe list), but 'k' is shaped like keyframes: `lottie` goes
+          // by that shape, and so does this package.
           'r': {
             'k': [
               {
@@ -580,6 +578,43 @@ void main() {
                 't': 10,
                 's': [100],
               },
+            ],
+          },
+        });
+        final follower = _layer('Follower', {
+          'r': {
+            'a': 0,
+            'k': 0,
+            'x':
+                "var \$bm_rt;\n\$bm_rt = "
+                "thisComp.layer('Driver').transform.rotation + 10;",
+          },
+        });
+        final doc = {
+          'fr': 30,
+          'ip': 0,
+          'op': 10,
+          'layers': [driver, follower],
+        };
+
+        final result = bakePropertyExpressions(doc);
+
+        expect(result.propertiesBaked, 1);
+        final k = (follower['ks']!['r'] as Map)['k'] as List;
+        expect(k[5]['s'], [60]);
+      },
+    );
+
+    test(
+      'a malformed cross-layer target property is reported, not crashed on',
+      () {
+        final driver = _layer('Driver', {
+          // Keyframes with no values at all: nothing to sample.
+          'r': {
+            'a': 1,
+            'k': [
+              {'t': 0},
+              {'t': 10},
             ],
           },
         });

@@ -8,13 +8,14 @@
 /// `transform.position`), the `Math.*` namespace,
 /// `linear()`/`ease()`/`easeIn()`/`easeOut()`/`clamp()`,
 /// `add()`/`sub()`/`mul()`/`div()`, `if`/`else`, and the `random()`/
-/// `wiggle()` builtins.
+/// `wiggle()` builtins — written plainly or the way Bodymovin rewrites them
+/// on export (`$bm_mul(time, 180)`).
 ///
 /// This runs on both never-keyframed properties (`"a": 0`, value stored
 /// directly in `k`) and already-keyframed ones (`"a": 1`): for the latter,
-/// the property's own original keyframe curve — sampled with linear
-/// interpolation, not the authored bezier easing — becomes the per-frame
-/// `value`/`wiggle()` base, matching how After Effects itself evaluates an
+/// the property's own original keyframe curve — sampled the way After
+/// Effects plays it, holds, easing and motion path included — becomes the
+/// per-frame `value`/`wiggle()` base, matching how After Effects evaluates an
 /// expression layered on top of real keyframes (the expression's result is
 /// authoritative; the original keyframes are only "raw material" available
 /// through `value`/`valueAtTime()`, not blended with the expression's
@@ -33,8 +34,8 @@
 /// nothing else, on a never-keyframed target) is copied exactly — the
 /// referenced property's own keyframes and easing, verbatim — since nothing
 /// needs sampling for that case. Combined into a larger expression (e.g.
-/// added to a constant), it's instead sampled like any other expression,
-/// using linear (not bezier) interpolation of the referenced curve.
+/// added to a constant), or pointing at a position with separated
+/// dimensions, it's instead sampled like any other expression.
 ///
 /// A reference to a property that itself still has a pending expression is
 /// baked in dependency order — the referenced property is baked first,
@@ -294,12 +295,23 @@ bool _isRawValue(dynamic k) {
 
 /// Whether `k` is an already-keyframed numeric property (a list of keyframe
 /// objects whose `s` is a plain numeric list) — position/scale/rotation/
-/// opacity/anchorPoint, not a shape path.
+/// opacity/anchorPoint, not a shape path. In Bodymovin's legacy shape the
+/// last keyframe has no `s`: it only marks where the one before it, which
+/// carries its own end value `e`, ends.
 bool _isNumericKeyframeList(dynamic k) {
   if (k is! List || k.isEmpty) return false;
-  for (final kf in k) {
-    if (kf is! Map || kf['s'] is! List) return false;
-    if ((kf['s'] as List).any((v) => v is! num)) return false;
+  bool numeric(dynamic v) =>
+      v is List && v.isNotEmpty && v.every((e) => e is num);
+  for (var i = 0; i < k.length; i++) {
+    final kf = k[i];
+    if (kf is! Map) return false;
+    if (numeric(kf['s'])) continue;
+    final legacyEnd =
+        i > 0 &&
+        i == k.length - 1 &&
+        kf['s'] == null &&
+        numeric((k[i - 1] as Map)['e']);
+    if (!legacyEnd) return false;
   }
   return true;
 }
@@ -383,13 +395,15 @@ bool _tryBakeNumeric(
       // of searching for it.
       final source = selector == null ? layer : findLayer(layers, selector);
       final sourceProp = source == null ? null : (source['ks'] as Map?)?[key];
-      if (sourceProp is Map<String, dynamic>) {
+      if (sourceProp is! Map<String, dynamic>) return false;
+      // A position with separated dimensions keeps its values in `x`/`y`
+      // rather than `k`, so there's nothing to copy: it's sampled below.
+      if (sourceProp['s'] != true && sourceProp['k'] != null) {
         node['a'] = sourceProp['a'];
         node['k'] = _deepClone(sourceProp['k']);
         node.remove('x');
         return true;
       }
-      return false;
     }
   }
 
@@ -404,10 +418,14 @@ bool _tryBakeNumeric(
     final keyframes = (k as List).cast<Map<String, dynamic>>();
     targetDims = (keyframes.first['s'] as List).length;
     originalKeyframedProp = {'a': 1, 'k': _deepClone(keyframes)};
-    initialBaseValue = sampleRawProperty(
-      originalKeyframedProp,
-      keyframes.first['t'] as num,
-    );
+    try {
+      initialBaseValue = sampleRawProperty(
+        originalKeyframedProp,
+        (keyframes.first['t'] as num?) ?? 0,
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   final seedKey =
@@ -432,7 +450,7 @@ bool _tryBakeNumeric(
       final value = runProgram(program, ctx);
       final sVal = targetDims == 1
           ? [_toNum(value)]
-          : _toVector(value, targetDims);
+          : _toVector(value, targetDims, ctx.baseValue);
       keyframes.add({'t': f, 's': sVal, if (isHold) 'h': 1});
     }
   } catch (_) {
@@ -509,7 +527,9 @@ bool _tryBakeShapePath(
       final newVerts = <List<num>>[];
       for (final vertexCtx in contexts) {
         vertexCtx.timeFrame = f;
-        newVerts.add(_toVector(runProgram(program, vertexCtx), 2));
+        newVerts.add(
+          _toVector(runProgram(program, vertexCtx), 2, vertexCtx.baseValue),
+        );
       }
       keyframes.add({
         't': f,
@@ -554,11 +574,16 @@ num _toNum(dynamic v) {
   throw ExpressionEvalError('expected a scalar result');
 }
 
-List<num> _toVector(dynamic v, int dims) {
+/// [v] as a [dims]-component value. An array with fewer components keeps
+/// [base]'s for the rest — a 2D layer's `[x, y]` for its `[x, y, z]`
+/// position — and one with more drops the extra ones.
+List<num> _toVector(dynamic v, int dims, List<num> base) {
   if (v is num) return [for (var i = 0; i < dims; i++) _finite(v)];
-  if (v is List) {
-    final nums = v.cast<num>();
-    if (nums.length == dims) return [for (final n in nums) _finite(n)];
+  if (v is List && v.isNotEmpty && v.every((e) => e is num)) {
+    return [
+      for (var i = 0; i < dims; i++)
+        _finite(i < v.length ? v[i] as num : (i < base.length ? base[i] : 0)),
+    ];
   }
   throw ExpressionEvalError('expected a $dims-component result');
 }

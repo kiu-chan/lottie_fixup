@@ -14,6 +14,7 @@
 library;
 
 import 'dart:math' show min;
+import 'dart:typed_data' show Float32List;
 
 /// Lottie layer type for audio layers (`"ty": 6`).
 const int audioLayerType = 6;
@@ -48,6 +49,8 @@ class SanitizeResult {
     this.precompCycleLayersRemoved = 0,
     this.malformedVersionFixed = 0,
     this.compositionSettingsProblems = const [],
+    this.tooSmallMovesSnapped = 0,
+    this.zeroRadiusPolygonsFixed = 0,
   });
 
   /// Audio layers (`ty: 6`) removed. These ship without a transform block
@@ -222,6 +225,26 @@ class SanitizeResult {
   /// instead, as `"<key>: <problem>"`.
   final List<String> compositionSettingsProblems;
 
+  /// Keyframed moves along a motion path — a layer's, a shape group's, a
+  /// Repeater's or a rectangle/ellipse/polystar position or anchor point —
+  /// whose start and end positions differ, but by less than the float32
+  /// precision Flutter draws paths with, so the path `lottie` measures to
+  /// move along comes out empty and drawing throws `Bad state: No element`
+  /// (lottie-flutter issue #471). The end becomes exactly the start, so the
+  /// layer holds still for that keyframe, as it visibly does anyway. Also
+  /// counts such moves left by expression baking, which `fix` repairs too.
+  final int tooSmallMovesSnapped;
+
+  /// Polygons (`"ty": "sr"`, `"sy": 2`) with rounded corners whose outer
+  /// radius is exactly 0, always or at a keyframe (a polygon growing from
+  /// nothing): `lottie` measures the last rounded corner of the polygon it
+  /// builds, finds an empty path and throws `Bad state: No element`. A
+  /// polygon that's always a point loses its roundness, drawing exactly
+  /// what it did before; one that only reaches 0 at a keyframe gets a tiny
+  /// radius there instead (0.0001), invisible except that a stroked one
+  /// shows a dot of its stroke width in that frame.
+  final int zeroRadiusPolygonsFixed;
+
   bool get changed =>
       audioLayersRemoved > 0 ||
       emptyPrecompsRemoved > 0 ||
@@ -240,7 +263,9 @@ class SanitizeResult {
       numericStringValuesFixed > 0 ||
       parentCyclesBroken > 0 ||
       precompCycleLayersRemoved > 0 ||
-      malformedVersionFixed > 0;
+      malformedVersionFixed > 0 ||
+      tooSmallMovesSnapped > 0 ||
+      zeroRadiusPolygonsFixed > 0;
 }
 
 /// Removes crashing/dead layers, assets, masks, and shape content from
@@ -467,6 +492,9 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     }
   });
 
+  final (tooSmallMovesSnapped, zeroRadiusPolygonsFixed) =
+      _repairDegeneratePaths(doc, afterBaking: false);
+
   final missingTransform = <String>[];
   void scanMissingTransform(List<dynamic> layers, String where) {
     for (final l in layers) {
@@ -528,6 +556,207 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     precompCycleLayersRemoved: precompCycleLayersRemoved,
     malformedVersionFixed: malformedVersionFixed,
     compositionSettingsProblems: compositionSettingsProblems,
+    tooSmallMovesSnapped: tooSmallMovesSnapped,
+    zeroRadiusPolygonsFixed: zeroRadiusPolygonsFixed,
+  );
+}
+
+/// Runs the repairs counted in [SanitizeResult.tooSmallMovesSnapped] and
+/// [SanitizeResult.zeroRadiusPolygonsFixed] on [doc] again — after
+/// expression baking, whose keyframes can turn out just as degenerate — and
+/// returns [result] with what they changed added. Used by `fix`.
+SanitizeResult repairDegeneratePathsAgain(
+  SanitizeResult result,
+  Map<String, dynamic> doc,
+) {
+  final (snapped, polygons) = _repairDegeneratePaths(doc, afterBaking: true);
+  if (snapped == 0 && polygons == 0) return result;
+  return SanitizeResult(
+    audioLayersRemoved: result.audioLayersRemoved,
+    emptyPrecompsRemoved: result.emptyPrecompsRemoved,
+    unreferencedAssetsRemoved: result.unreferencedAssetsRemoved,
+    layersMissingTransform: result.layersMissingTransform,
+    precompLayersWithBadRefRemoved: result.precompLayersWithBadRefRemoved,
+    textLayersMissingDataRemoved: result.textLayersMissingDataRemoved,
+    assetsMissingIdRemoved: result.assetsMissingIdRemoved,
+    maskEntriesRemoved: result.maskEntriesRemoved,
+    malformedShapeContentRemoved: result.malformedShapeContentRemoved,
+    invalidStrokeCapsOrJoinsFixed: result.invalidStrokeCapsOrJoinsFixed,
+    keyframesWithoutEndValueFixed: result.keyframesWithoutEndValueFixed,
+    propertiesWithEmptyKeyframes: result.propertiesWithEmptyKeyframes,
+    shapeContentFieldsPatched: result.shapeContentFieldsPatched,
+    shapePathsRepaired: result.shapePathsRepaired,
+    gradientColorCountsFixed: result.gradientColorCountsFixed,
+    splitPositionsFixed: result.splitPositionsFixed,
+    numericStringValuesFixed: result.numericStringValuesFixed,
+    parentCyclesBroken: result.parentCyclesBroken,
+    precompCycleLayersRemoved: result.precompCycleLayersRemoved,
+    malformedVersionFixed: result.malformedVersionFixed,
+    compositionSettingsProblems: result.compositionSettingsProblems,
+    tooSmallMovesSnapped: result.tooSmallMovesSnapped + snapped,
+    zeroRadiusPolygonsFixed: result.zeroRadiusPolygonsFixed + polygons,
+  );
+}
+
+/// Repairs the keyframes that leave `lottie` measuring an empty path while
+/// drawing: moves too small to measure, and rounded polygons with a zero
+/// radius. Returns how many of each were repaired. [afterBaking] tells
+/// whether an expression still on a property is one `lottie` will ignore
+/// rather than one baking may yet turn into keyframes.
+(int, int) _repairDegeneratePaths(
+  Map<String, dynamic> doc, {
+  required bool afterBaking,
+}) {
+  var moves = 0;
+  var polygons = 0;
+
+  /// A transform: a layer's `ks`, a group's `tr` or a Repeater's `tr`.
+  void transform(dynamic ks) {
+    if (ks is! Map) return;
+    moves += _snapTooSmallMoves(ks['a']) + _snapTooSmallMoves(ks['p']);
+  }
+
+  void shapes(List<dynamic> items) {
+    for (final item in items) {
+      if (item is! Map) continue;
+      switch (item['ty']) {
+        case 'gr' when item['it'] is List:
+          shapes(item['it'] as List);
+        case 'tr':
+          transform(item);
+        case 'rp':
+          transform(item['tr']);
+        case 'rc' || 'el':
+          moves += _snapTooSmallMoves(item['p']);
+        case 'sr':
+          moves += _snapTooSmallMoves(item['p']);
+          if (_fixZeroRadiusPolygon(item, afterBaking: afterBaking)) {
+            polygons++;
+          }
+      }
+    }
+  }
+
+  _forEachLayerList(doc, (doc['assets'] as List?) ?? const [], (layers) {
+    for (final layer in layers) {
+      if (layer is! Map) continue;
+      transform(layer['ks']);
+      if (layer['shapes'] is List) shapes(layer['shapes'] as List);
+    }
+  });
+  return (moves, polygons);
+}
+
+/// Float32 rounding, the precision Flutter's paths have.
+final Float32List _float32 = Float32List(1);
+double _toFloat32(num value) {
+  _float32[0] = value.toDouble();
+  return _float32[0];
+}
+
+/// [value] as an `[x, y, ...]` point, or null.
+List<num>? _point(dynamic value) =>
+    value is List && value.length >= 2 && value[0] is num && value[1] is num
+    ? [value[0] as num, value[1] as num]
+    : null;
+
+/// Snaps every segment of the spatial property [prop] (a position or anchor
+/// point) whose two ends differ, but by less than float32 precision, so the
+/// end becomes exactly the start. Returns how many segments changed. See
+/// [SanitizeResult.tooSmallMovesSnapped].
+int _snapTooSmallMoves(dynamic prop) {
+  // A position with separated dimensions animates each axis on its own and
+  // never builds a path.
+  if (prop is! Map || prop['s'] == true) return 0;
+  final k = prop['k'];
+  if (k is! List || k.length < 2) return 0;
+  var snapped = 0;
+  for (var i = 0; i < k.length - 1; i++) {
+    final keyframe = k[i];
+    final next = k[i + 1];
+    if (keyframe is! Map || next is! Map || keyframe['h'] == 1) continue;
+    // `lottie` ends a segment on its own `e` when it has one (Bodymovin's
+    // legacy shape), otherwise on the next keyframe's `s`.
+    final (owner, key) = keyframe['e'] != null ? (keyframe, 'e') : (next, 's');
+    final from = _point(keyframe['s']);
+    final to = _point(owner[key]);
+    if (from == null || to == null) continue;
+    // Equal ends make no path at all, so nothing to measure.
+    if (from[0] == to[0] && from[1] == to[1]) continue;
+    bool same(num a, num b) => _toFloat32(a) == _toFloat32(b);
+    if (!same(from[0], to[0]) || !same(from[1], to[1])) continue;
+    // `lottie` bends the path through the spatial handles when it has both
+    // and either has a length; handles big enough to show keep it
+    // measurable.
+    final outHandle = _point(keyframe['to']);
+    final inHandle = _point(keyframe['ti']);
+    if (outHandle != null &&
+        inHandle != null &&
+        (!same(from[0] + outHandle[0], from[0]) ||
+            !same(from[1] + outHandle[1], from[1]) ||
+            !same(to[0] + inHandle[0], to[0]) ||
+            !same(to[1] + inHandle[1], to[1]))) {
+      continue;
+    }
+    owner[key] = [from[0], from[1], ...(owner[key] as List).skip(2)];
+    snapped++;
+  }
+  return snapped;
+}
+
+/// Radius given to a rounded polygon at a keyframe where it's 0: far too
+/// small to see, big enough for float32 to keep its corners apart.
+const double _tinyPolygonRadius = 1e-4;
+
+/// Makes a rounded polygon whose outer radius is exactly 0 — always, or at
+/// a keyframe — drawable. Returns whether it changed. See
+/// [SanitizeResult.zeroRadiusPolygonsFixed].
+bool _fixZeroRadiusPolygon(Map item, {required bool afterBaking}) {
+  if (item['sy'] != 2 || _isAlwaysZero(item['os'])) return false;
+  final radius = item['or'];
+  if (radius is! Map) return false;
+  // An expression may still animate the radius: it's looked at again once
+  // baked (see repairDegeneratePathsAgain).
+  if (!afterBaking && radius['x'] is String) return false;
+  final k = radius['k'];
+  if (_isZero(k)) {
+    // Always a point, so it shows nothing either way: without rounding,
+    // `lottie` stops measuring it.
+    item['os'] = <String, dynamic>{'a': 0, 'k': 0};
+    return true;
+  }
+  if (k is! List) return false;
+  var changed = false;
+  for (final keyframe in k) {
+    if (keyframe is! Map) continue;
+    for (final key in const ['s', 'e']) {
+      final value = keyframe[key];
+      if (value is List && value.isNotEmpty && value.first == 0) {
+        keyframe[key] = [_tinyPolygonRadius, ...value.skip(1)];
+        changed = true;
+      } else if (value == 0) {
+        keyframe[key] = _tinyPolygonRadius;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/// Whether [k] is a static 0: `0` or `[0]`.
+bool _isZero(dynamic k) =>
+    k == 0 || (k is List && k.length == 1 && k.first == 0);
+
+/// Whether the animatable value [prop] is 0 throughout (or missing).
+bool _isAlwaysZero(dynamic prop) {
+  if (prop is! Map) return true;
+  final k = prop['k'];
+  if (_isZero(k)) return true;
+  if (k is! List || k.isEmpty || k.first is! Map) return false;
+  return k.every(
+    (keyframe) =>
+        keyframe is Map &&
+        [keyframe['s'], keyframe['e']].every((v) => v == null || _isZero(v)),
   );
 }
 

@@ -634,7 +634,111 @@ final _cases = <_Case>[
     (r) => r.parentCyclesBroken,
     hangsRaw: true,
   ),
+  // lottie-flutter issue #471: a move float32 can't tell apart.
+  _Case(
+    'layer moving less than float32 can tell',
+    () => _doc([
+      _shapeLayer(
+        [_rect()],
+        extra: {
+          'ks': {
+            ..._transform(),
+            'p': _move([10, 20], [10.00000001, 20]),
+          },
+        },
+      ),
+    ]),
+    (r) => r.tooSmallMovesSnapped,
+  ),
+  _Case(
+    'layer far from the origin moving less than float32 can tell',
+    () => _doc([
+      _shapeLayer(
+        [_rect()],
+        extra: {
+          'ks': {
+            ..._transform(),
+            'p': _move([1000, 20, 0], [1000.00001, 20, 0]),
+          },
+        },
+      ),
+    ]),
+    (r) => r.tooSmallMovesSnapped,
+  ),
+  _Case(
+    'polystar moving less than float32 can tell',
+    () => _doc([
+      _shapeLayer([
+        {
+          'ty': 'sr',
+          'sy': 2,
+          'pt': _static(5),
+          'p': _move([10, 20], [10.00000001, 20]),
+          'r': _static(0),
+          'or': _static(10),
+          'os': _static(0),
+        },
+      ]),
+    ]),
+    (r) => r.tooSmallMovesSnapped,
+  ),
+  _Case(
+    'rounded polygon with a zero radius',
+    () => _doc([
+      _shapeLayer([_polygon(_static(0))]),
+    ]),
+    (r) => r.zeroRadiusPolygonsFixed,
+  ),
+  _Case(
+    'rounded polygon growing from a zero radius',
+    () => _doc([
+      _shapeLayer([
+        _polygon({
+          'a': 1,
+          'k': [
+            {
+              't': 0,
+              's': [0],
+            },
+            {
+              't': 20,
+              's': [40],
+            },
+          ],
+        }),
+      ]),
+    ]),
+    (r) => r.zeroRadiusPolygonsFixed,
+  ),
 ];
+
+/// A position moving from [from] to [to] over the layer's first second.
+Map<String, dynamic> _move(List<num> from, List<num> to) => {
+  'a': 1,
+  'k': [
+    {
+      't': 0,
+      's': from,
+      'o': {'x': 0.33, 'y': 0.33},
+      'i': {'x': 0.67, 'y': 0.67},
+    },
+    {'t': 30, 's': to},
+  ],
+};
+
+/// A polygon with rounded corners and the outer radius [radius].
+Map<String, dynamic> _polygon(
+  Map<String, dynamic> radius, {
+  num roundness = 50,
+}) => {
+  'ty': 'sr',
+  'sy': 2,
+  'pt': _static(5),
+  'p': _static([0, 0]),
+  'r': _static(0),
+  'or': radius,
+  'os': _static(roundness),
+};
 
 void main() {
   group('fix makes lottie load', () {
@@ -964,6 +1068,133 @@ void main() {
         sanitizeCrashingLayers(_doc(const [])).compositionSettingsProblems,
         isEmpty,
       );
+    });
+
+    group('moves too small to measure', () {
+      Map<String, dynamic> withPosition(Map<String, dynamic> position) => _doc([
+        _shapeLayer(
+          [_rect()],
+          extra: {
+            'ks': {..._transform(), 'p': position},
+          },
+        ),
+      ]);
+      Map position(Map<String, dynamic> doc) =>
+          ((doc['layers'] as List).first as Map)['ks']['p'] as Map;
+
+      test('snap the end onto the start, keeping its z', () {
+        final doc = withPosition(_move([10, 20, 5], [10.00000001, 20, 7]));
+
+        expect(sanitizeCrashingLayers(doc).tooSmallMovesSnapped, 1);
+        expect((position(doc)['k'] as List)[1]['s'], [10, 20, 7]);
+      });
+
+      test("snap a legacy keyframe's own end value", () {
+        final move = _move([10, 20], [10.00000001, 20]);
+        final first = (move['k'] as List).first as Map<String, dynamic>;
+        first['e'] = [10.00000001, 20];
+        final doc = withPosition(move);
+
+        expect(sanitizeCrashingLayers(doc).tooSmallMovesSnapped, 1);
+        expect((position(doc)['k'] as List).first['e'], [10, 20]);
+      });
+
+      test('leave a move float32 can tell apart', () {
+        final doc = withPosition(_move([10, 20], [10.001, 20]));
+
+        expect(sanitizeCrashingLayers(doc).changed, isFalse);
+      });
+
+      test('leave a tiny move that curves through visible handles', () {
+        final move = _move([10, 20], [10.00000001, 20]);
+        final first = (move['k'] as List).first as Map<String, dynamic>;
+        first['to'] = [5, 5];
+        first['ti'] = [-5, 5];
+        final doc = withPosition(move);
+
+        expect(sanitizeCrashingLayers(doc).changed, isFalse);
+        _load(doc);
+      });
+
+      test('leave a hold, equal ends and separated dimensions', () {
+        final hold = _move([10, 20], [10.00000001, 20]);
+        ((hold['k'] as List).first as Map)['h'] = 1;
+        final separated = {
+          's': true,
+          'x': _move([10], [10.00000001]),
+          'y': _static(20),
+        };
+        for (final p in [
+          hold,
+          _move([10, 20], [10, 20]),
+          separated,
+        ]) {
+          expect(sanitizeCrashingLayers(withPosition(p)).changed, isFalse);
+        }
+      });
+    });
+
+    group('rounded polygons with a zero radius', () {
+      Map polygonOf(Map<String, dynamic> doc) =>
+          ((((doc['layers'] as List).first as Map)['shapes'] as List).first
+                  as Map)['it'][0]
+              as Map;
+
+      test('lose their roundness when always a point', () {
+        final doc = _doc([
+          _shapeLayer([_polygon(_static(0))]),
+        ]);
+
+        expect(sanitizeCrashingLayers(doc).zeroRadiusPolygonsFixed, 1);
+        expect(polygonOf(doc)['os'], {'a': 0, 'k': 0});
+        expect(polygonOf(doc)['or'], {'a': 0, 'k': 0});
+      });
+
+      test('get a tiny radius at the keyframes where it is 0', () {
+        final doc = _doc([
+          _shapeLayer([
+            _polygon({
+              'a': 1,
+              'k': [
+                {
+                  't': 0,
+                  's': [0],
+                  'e': [40],
+                },
+                {
+                  't': 20,
+                  's': [40],
+                },
+                {
+                  't': 25,
+                  's': [0],
+                },
+              ],
+            }),
+          ]),
+        ]);
+
+        expect(sanitizeCrashingLayers(doc).zeroRadiusPolygonsFixed, 1);
+        final k = polygonOf(doc)['or']['k'] as List;
+        expect(k[0]['s'], [0.0001]);
+        expect(k[0]['e'], [40]);
+        expect(k[1]['s'], [40]);
+        expect(k[2]['s'], [0.0001]);
+      });
+
+      test('are left alone without roundness, or as a star', () {
+        final star = _polygon(_static(0))
+          ..['sy'] = 1
+          ..['ir'] = _static(0)
+          ..['is'] = _static(0);
+        for (final item in [_polygon(_static(0), roundness: 0), star]) {
+          final doc = _doc([
+            _shapeLayer([item]),
+          ]);
+          expect(sanitizeCrashingLayers(doc).zeroRadiusPolygonsFixed, 0);
+          _load(doc);
+        }
+      });
     });
   });
 

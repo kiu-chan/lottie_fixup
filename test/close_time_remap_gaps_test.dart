@@ -95,6 +95,27 @@ void main() {
       expect(_inner(doc, 0)['op'], 51);
     });
 
+    test("reads the range of Bodymovin's legacy keyframes", () {
+      // The remap's last value is only in the first keyframe's `e`.
+      final doc = _doc(
+        [_layer('A', 0, 50)],
+        tm: {
+          'a': 1,
+          'k': [
+            {
+              't': 0,
+              's': [0],
+              'e': [2.02],
+            },
+            {'t': 50},
+          ],
+        },
+      );
+
+      expect(closeTimeRemapGaps(doc).layersExtended, 1);
+      expect(_inner(doc, 0)['op'], 51);
+    });
+
     test('reports a gap wider than one frame instead of closing it', () {
       final doc = _doc([_layer('A', 5, 60)], tm: _remap(0, 2));
 
