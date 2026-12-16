@@ -127,7 +127,7 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
     if (report.sanitize.malformedShapeContentRemoved > 0) {
       print(
         '  - ${report.sanitize.malformedShapeContentRemoved} malformed '
-        'gradient/stroke shape item(s) that may crash',
+        'shape item(s) that may crash',
       );
     }
     if (report.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
@@ -141,6 +141,9 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
         '  - ${report.sanitize.keyframesWithoutEndValueFixed} animated '
         'propert(y/ies) with a keyframe missing its end value that may crash',
       );
+    }
+    for (final line in _sanitizeRepairs(report.sanitize)) {
+      print('  - $line that may crash');
     }
     if (report.loopExpressionsToBake > 0) {
       print(
@@ -187,6 +190,9 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
       print(
         '  ! animatable value with no keyframes, may still crash: $warning',
       );
+    }
+    for (final problem in report.sanitize.compositionSettingsProblems) {
+      print('  ! composition setting lottie cannot play: $problem');
     }
   }
 }
@@ -246,7 +252,7 @@ void _runFix(List<String> paths, BakeOptions options) {
       if (result.sanitize.malformedShapeContentRemoved > 0) {
         parts.add(
           'removed ${result.sanitize.malformedShapeContentRemoved} '
-          'malformed gradient/stroke shape item(s)',
+          'malformed shape item(s)',
         );
       }
       if (result.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
@@ -260,6 +266,9 @@ void _runFix(List<String> paths, BakeOptions options) {
           'held ${result.sanitize.keyframesWithoutEndValueFixed} '
           'keyframe(s) missing an end value',
         );
+      }
+      for (final line in _sanitizeRepairs(result.sanitize)) {
+        parts.add('fixed $line');
       }
       if (result.bake.propertiesBaked > 0) {
         parts.add(
@@ -311,8 +320,34 @@ void _runFix(List<String> paths, BakeOptions options) {
         '  ! animatable value with no keyframes, may still crash: $warning',
       );
     }
+    for (final problem in result.sanitize.compositionSettingsProblems) {
+      print('  ! composition setting lottie cannot play: $problem');
+    }
   }
 }
+
+/// One phrase per kind of in-place repair [sanitize] made (or would make),
+/// e.g. "2 shape path(s) with missing tangents" — the same wording for
+/// `diagnose` and `fix`.
+List<String> _sanitizeRepairs(SanitizeResult sanitize) => [
+  if (sanitize.shapeContentFieldsPatched > 0)
+    '${sanitize.shapeContentFieldsPatched} shape field(s) missing a '
+        'default value',
+  if (sanitize.shapePathsRepaired > 0)
+    '${sanitize.shapePathsRepaired} shape path(s) with missing tangents',
+  if (sanitize.gradientColorCountsFixed > 0)
+    '${sanitize.gradientColorCountsFixed} gradient(s) with a wrong '
+        'color-stop count',
+  if (sanitize.splitPositionsFixed > 0)
+    '${sanitize.splitPositionsFixed} split position(s) missing an axis',
+  if (sanitize.numericStringValuesFixed > 0)
+    '${sanitize.numericStringValuesFixed} value(s) written as strings',
+  if (sanitize.parentCyclesBroken > 0)
+    '${sanitize.parentCyclesBroken} parent loop(s)',
+  if (sanitize.precompCycleLayersRemoved > 0)
+    '${sanitize.precompCycleLayersRemoved} precomp loop(s)',
+  if (sanitize.malformedVersionFixed > 0) 'a malformed version string',
+];
 
 /// "3 layer effect(s) (Slider Control, Tint)", or "1 empty layer effect
 /// list" when only an empty `ef` key goes.

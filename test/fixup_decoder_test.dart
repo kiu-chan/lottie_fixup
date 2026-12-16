@@ -236,8 +236,9 @@ void main() {
   test(
     'holds a keyframe with no end value and drops ignored effects',
     () async {
-      // A shape layer whose rotation is left with a single keyframe and no
-      // `e`, plus an expression control lottie never renders.
+      // A shape layer whose rotation keyframe has no `e` and nothing to
+      // borrow one from (the next keyframe has no `s`), plus an expression
+      // control lottie never renders.
       final raw = jsonEncode({
         'v': '5.5.2',
         'fr': 30,
@@ -245,7 +246,7 @@ void main() {
         'op': 60,
         'w': 200,
         'h': 200,
-        'nm': 'lone keyframe',
+        'nm': 'keyframe without end value',
         'ddd': 0,
         'assets': <dynamic>[],
         'layers': [
@@ -272,6 +273,9 @@ void main() {
                     't': 0,
                     's': [45],
                   },
+                  // Marks where the first keyframe ends, but has no value
+                  // for it to end on.
+                  {'t': 30},
                 ],
               },
               'p': {

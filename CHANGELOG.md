@@ -1,3 +1,58 @@
+## 1.3.0
+
+- **Requires `lottie` 3.8.2, so Flutter 3.47 / Dart 3.13 or later.**
+  `lottie` 3.7 orients auto-oriented layers itself instead of spinning them,
+  and no longer crashes on a property's single keyframe without an end
+  value. `bakeAutoOrient` still runs: `lottie` only approximates the
+  heading from a frame either side, and drops it while the layer stands
+  still, so a layer pausing mid-path snapped back to its unrotated angle.
+  A keyframe whose next keyframe has no value to lend still crashes
+  `lottie` and is still held.
+- **Fixed many more crashes on malformed files**, each confirmed by loading
+  the file with `lottie` 3.8.2, all in `sanitizeCrashingLayers` (and so
+  `fix`, `fixupLottieDecoder` and the CLI):
+  - Shape items `lottie` can't parse are removed, counted in
+    `malformedShapeContentRemoved`: a rectangle or ellipse without position
+    or size, a polystar without points, position or outer radius (or a star
+    without inner radius), a path without shape or vertices, Round Corners
+    without radius, Trim Paths without start or end, a Repeater without
+    copies or transform, Merge Paths without mode, a fill without color, a
+    gradient too short for one color stop, and a shape entry that isn't an
+    object or has no type. A required field set to `null` now counts as
+    missing, gradient and stroke fields included.
+  - Fields with a neutral After Effects default are filled in instead,
+    counted in the new `shapeContentFieldsPatched`: rectangle roundness,
+    polystar rotation and roundness, Trim Paths and Repeater offset (`0`),
+    a Repeater's start/end opacity (`100`); an unknown Trim Paths mode is
+    cleared.
+  - New `shapePathsRepaired`: a path's or mask's missing or short tangent
+    lists are padded with straight segments (a `RangeError`, or `Shape data
+    was missing information.`). A mask path with no vertices is removed.
+  - New `gradientColorCountsFixed`: a gradient asking for more color stops
+    than it holds, or for none, is lowered to what it holds (a
+    `RangeError`).
+  - New `splitPositionsFixed`: a separated-dimensions position with only
+    one of `x`/`y` gets a `0` for the other; a transform's position with
+    neither is removed.
+  - New `numericStringValuesFixed`: numbers written as strings
+    (`"k": "100"`, `["50", "50"]`) become numbers.
+  - New `parentCyclesBroken`: a layer parented to itself — including a
+    layer with no `ind` and `"parent": 0` — or a loop of parents made
+    `lottie` hang forever, until it ran out of memory. The link closing the
+    loop is removed.
+  - New `precompCycleLayersRemoved`: a precomp layer leading back into a
+    precomp that contains it (a stack overflow) is removed.
+  - New `malformedVersionFixed`: a Bodymovin version `lottie` can't parse
+    (`"5.7"`, `"5.7.0-beta"`) is padded to three parts or removed.
+  - A text layer whose document data has no keyframes is removed like one
+    with no document data (`textLayersMissingDataRemoved`).
+  - New `compositionSettingsProblems`, report-only: a frame rate missing or
+    not above `0`, or a width/height missing or below `1`. `diagnose` counts
+    them as issues.
+  - A property that takes its value from a slot (`sid`) is left alone.
+- All new `SanitizeResult` fields have defaults, so existing constructor
+  calls keep compiling. The CLI reports each of them.
+
 ## 1.2.2
 
 - **Fixed the last pass of a baked `loopOut('pingpong')` ending on the

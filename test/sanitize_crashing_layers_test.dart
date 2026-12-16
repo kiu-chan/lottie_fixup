@@ -1,6 +1,9 @@
 import 'package:lottie_fixup/lottie_fixup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// A valid path with no vertices, for fixtures that only need a mask to exist.
+const _emptyPath = {'c': false, 'v': [], 'i': [], 'o': []};
+
 void main() {
   group('sanitizeCrashingLayers', () {
     test('removes a root audio layer', () {
@@ -225,12 +228,12 @@ void main() {
             'masksProperties': [
               {
                 'mode': 'a',
-                'pt': {'a': 0, 'k': {}},
+                'pt': {'a': 0, 'k': _emptyPath},
                 'o': {'a': 0, 'k': 100},
               },
               {
                 'mode': 'a',
-                'pt': {'a': 0, 'k': {}},
+                'pt': {'a': 0, 'k': _emptyPath},
               }, // missing 'o'
             ],
           },

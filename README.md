@@ -1,38 +1,58 @@
 # lottie_fixup
 
-Fixes Lottie/Bodymovin exports that crash, freeze or misrender in the
+Fixes Lottie/Bodymovin exports that crash, hang, freeze or misrender in the
 [`lottie`](https://pub.dev/packages/lottie) Flutter package: malformed
-layers/assets/masks/shape content/keyframes, expressions that `lottie`
-doesn't execute (`loopOut()`/`loopIn()`, `wiggle()`, `random()`,
-`time`-based motion, cross-layer links), auto-oriented layers it sets
-spinning, layer effects it ignores, and layers that blink out once per
-time-remapped loop.
+layers/assets/masks/shape content/paths/gradients/keyframes, parent and
+precomp loops, expressions that `lottie` doesn't execute
+(`loopOut()`/`loopIn()`, `wiggle()`, `random()`, `time`-based motion,
+cross-layer links), auto-orient it only approximates, layer effects it
+ignores, and layers that blink out once per time-remapped loop.
 
 ## Features
 
 - **Stops structural crashes** — a range of JSON shapes the schema allows
   but `lottie`'s own parser/render-tree builder doesn't defensively guard
-  against, each grounded in a specific non-null-assertion or unassigned-
-  field crash confirmed in `lottie`'s source: audio layers (`"ty": 6`,
-  which ship without the transform block `lottie` expects — `Null check
-  operator used on a null value`), a precomp layer (`"ty": 0`) whose
-  `refId` doesn't resolve to any asset, a text layer (`"ty": 5`) missing
-  its document-data block, an asset with no usable `id`, a malformed
-  `masksProperties` entry, and a gradient-fill/gradient-stroke/solid-stroke
-  shape item missing a required field (confirmed by `lottie`'s own source
-  to be a real shape non-After-Effects tools like Telegram's Lottie export
-  ship) — this package removes each one specifically, leaving everything
-  else in the file untouched. An out-of-range stroke line-cap/line-join
-  value is patched in place instead of removed. An animatable value with no
-  actual keyframes (which crashes `lottie` the same way, but has no safe
-  default to substitute) is reported rather than guessed at — see
-  `SanitizeResult.propertiesWithEmptyKeyframes`.
+  against, each grounded in a specific non-null-assertion, unassigned-field
+  or out-of-range crash confirmed by loading it with `lottie` itself:
+  - **Removed**, as the one broken piece: audio layers (`"ty": 6`, which
+    ship without the transform block `lottie` expects — `Null check
+    operator used on a null value`), a precomp layer (`"ty": 0`) whose
+    `refId` doesn't resolve to any asset, a text layer (`"ty": 5`) without
+    document data (or whose document data has no keyframes), an asset with
+    no usable `id`, a malformed `masksProperties` entry, and a shape item
+    missing a field `lottie` has no fallback for — a rectangle's or
+    ellipse's position/size, a polystar's points/position/outer radius (a
+    star's inner radius), a path's shape or vertices, a Round Corners
+    radius, a Trim Paths start/end, a Repeater's copies/transform, a Merge
+    Paths mode, a fill's or stroke's color, a gradient's colors/start/end —
+    or a shape entry that isn't an object or has no type, which derails
+    `lottie`'s parser for the rest of the file. `lottie`'s own source
+    confirms non-After-Effects tools like Telegram's Lottie export ship such
+    shapes.
+  - **Patched in place**, where a neutral value exists: a missing rectangle
+    roundness, polystar rotation/roundness, Trim Paths or Repeater offset
+    becomes `0`, a Repeater's missing start/end opacity `100`; an
+    out-of-range Trim Paths mode or stroke line-cap/line-join is cleared; a
+    path's missing or short tangent lists are padded with straight
+    segments; a gradient asking for more color stops than it holds is
+    lowered to what it holds; a separated-dimensions position missing an
+    axis gets a `0` one; numbers written as strings (`"k": "100"`) become
+    numbers; and a malformed Bodymovin version (`"v": "5.7"`) is padded or
+    dropped.
+  - **Loops broken**: a layer parented to itself or a loop of parents
+    (`lottie` walks the chain forever — the app hangs until it runs out of
+    memory) loses the link closing the loop, and a precomp layer leading
+    back into a precomp that contains it (a stack overflow) is removed.
+  - **Reported**, with no safe default: an animatable value with no actual
+    keyframes (`SanitizeResult.propertiesWithEmptyKeyframes`), and a
+    missing or non-positive frame rate or size
+    (`SanitizeResult.compositionSettingsProblems`).
 - **Stops mid-playback `Missing values for keyframe.` crashes** — an
-  animated property left with a keyframe that has no end value and no next
-  keyframe to borrow one from (typically a lone keyframe without `e`) throws
-  the first time `lottie` draws it, i.e. only once its layer comes into
-  view. Such a keyframe becomes a hold keyframe, keeping its value, as in
-  After Effects.
+  animated property left with a keyframe that has no end value and nothing
+  to borrow one from (its next keyframe has no value either) throws the
+  first time `lottie` draws it, i.e. only once its layer comes into view.
+  Such a keyframe becomes a hold keyframe, keeping its value, as in After
+  Effects.
 - **Bakes `loopOut()`/`loopIn()` expressions** into real keyframes, so
   looping animations don't freeze after their first cycle (`lottie` doesn't
   execute expressions). All four After Effects loop modes are supported in
@@ -58,14 +78,15 @@ time-remapped loop.
   Effects' own noise/PRNG can't be reproduced bit-for-bit, but this is
   reproducible across builds and beats a frozen property). A `wiggle()`-only
   expression on a shape path wiggles each vertex independently.
-- **Stops auto-oriented layers spinning** — `lottie` implements After
-  Effects' Auto-Orient (`"ao": 1`) but hands the direction of travel to
-  `Matrix4.rotateZ` in degrees where it takes radians, so a layer following
-  a curved motion path spins round and round instead of banking along it
-  (and the layer's own rotation is ignored meanwhile). This bakes the
-  orientation After Effects shows — the motion path's tangent, honoring each
-  segment's easing, plus the layer's own rotation — into plain rotation
-  keyframes and turns auto-orient off.
+- **Bakes auto-orient exactly** — `lottie` orients an auto-oriented layer
+  (`"ao": 1`) from where it is a frame before and after, so it only
+  approximates the motion path's tangent, and a layer that pauses mid-path
+  snaps back to its unrotated angle until it moves again (before `lottie`
+  3.7, such a layer spun round and round instead). This bakes the
+  orientation After Effects shows — the motion path's tangent, honoring
+  each segment's easing, plus the layer's own rotation — into plain
+  rotation keyframes and turns auto-orient off, so the file plays the same
+  in any player.
 - **Removes layer effects `lottie` ignores** — Expression Controls
   (Slider/Angle/Checkbox Control...) and effects it can't draw (Brightness &
   Contrast, Tint...) — which otherwise put "Lottie doesn't support layer
@@ -83,11 +104,11 @@ time-remapped loop.
 
 ## Getting started
 
-Add the dependency:
+Requires Flutter 3.47 or later (`lottie` 3.8). Add the dependency:
 
 ```yaml
 dependencies:
-  lottie_fixup: ^1.2.2
+  lottie_fixup: ^1.3.0
 ```
 
 Only using the [CLI](#ahead-of-time--cli)? Add it under `dev_dependencies`
@@ -222,10 +243,9 @@ dart run lottie_fixup fix --no-keyframed-properties assets/animations/*.json
   flagged (`SanitizeResult.layersMissingTransform`) rather than silently
   removed, since that could be a real authoring mistake worth checking by
   hand.
-- Repeater (`ty: "rp"`) and merge-paths (`ty: "mm"`) shape-content items
-  missing their own required fields have the same crash shape as the
-  gradient/stroke items this package does check (an unguarded non-null
-  assertion in `lottie`'s parser) but aren't checked yet.
+- A frame rate (`fr`) missing or not above `0`, or a width/height (`w`/`h`)
+  missing or below `1`, is reported
+  (`SanitizeResult.compositionSettingsProblems`) rather than guessed at.
 - An animatable-value-shaped object with a missing/empty `k` is flagged
   (`SanitizeResult.propertiesWithEmptyKeyframes`) rather than fixed — see
   Features above.

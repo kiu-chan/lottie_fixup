@@ -13,6 +13,8 @@
 /// fine but never evaluates.
 library;
 
+import 'dart:math' show min;
+
 /// Lottie layer type for audio layers (`"ty": 6`).
 const int audioLayerType = 6;
 
@@ -37,6 +39,15 @@ class SanitizeResult {
     this.invalidStrokeCapsOrJoinsFixed = 0,
     this.keyframesWithoutEndValueFixed = 0,
     this.propertiesWithEmptyKeyframes = const [],
+    this.shapeContentFieldsPatched = 0,
+    this.shapePathsRepaired = 0,
+    this.gradientColorCountsFixed = 0,
+    this.splitPositionsFixed = 0,
+    this.numericStringValuesFixed = 0,
+    this.parentCyclesBroken = 0,
+    this.precompCycleLayersRemoved = 0,
+    this.malformedVersionFixed = 0,
+    this.compositionSettingsProblems = const [],
   });
 
   /// Audio layers (`ty: 6`) removed. These ship without a transform block
@@ -72,9 +83,11 @@ class SanitizeResult {
   final int precompLayersWithBadRefRemoved;
 
   /// Text layers (`ty: 5`) removed because they're missing `t` or `t.d`
-  /// (the document-data block): `lottie`'s text layer unconditionally
-  /// null-checks it while being constructed, so a text layer without one
-  /// crashes as soon as the composition is displayed.
+  /// (the document-data block), or because `t.d` has no keyframes (`k`
+  /// missing, `null` or an empty list, with no slot to take them from):
+  /// `lottie`'s text layer unconditionally null-checks the block while being
+  /// constructed, and reads its last keyframe, so such a text layer crashes
+  /// as soon as the composition is displayed.
   final int textLayersMissingDataRemoved;
 
   /// Asset entries removed because they have no usable `id` — missing,
@@ -86,18 +99,27 @@ class SanitizeResult {
   final int assetsMissingIdRemoved;
 
   /// Individual `masksProperties` entries removed for missing `mode`, `pt`,
-  /// or `o`. Each is read into a variable with no fallback, so a mask
-  /// missing one crashes while the *mask* is being built — not just later,
-  /// when it would actually be applied.
+  /// or `o`, or for a `pt` path with no vertex list (`v`). Each is read into
+  /// a variable with no fallback, so a mask missing one crashes while the
+  /// *mask* is being built — not just later, when it would actually be
+  /// applied.
   final int maskEntriesRemoved;
 
-  /// Individual shape-content items (`gf`/`gs`/`st` — gradient fill,
-  /// gradient stroke, solid stroke) removed for missing a required
-  /// companion field (gradient colors/start/end point, or stroke
-  /// color/width). `lottie`'s own source confirms this is a real shape a
-  /// non-After-Effects Lottie producer ships: a code comment there
-  /// specifically calls out Telegram omitting the sibling opacity field in
-  /// these same objects.
+  /// Individual shape-content items removed because `lottie` can't parse
+  /// them: an entry that isn't an object or has no usable `ty` (which
+  /// derails the parser for the rest of the file), or an item missing a
+  /// field it has no fallback for — a rectangle's or ellipse's position/
+  /// size, a polystar's points/position/outer radius (and a star's inner
+  /// radius), a path's shape (or a shape with no vertex list), a Round
+  /// Corners radius, a Trim Paths start/end, a Repeater's copies/transform,
+  /// a Merge Paths mode, a fill's color, a gradient's colors/start/end point
+  /// (or a color list too short for even one stop), or a stroke's color/
+  /// width. A field set to `null` counts as missing. `lottie`'s own source
+  /// confirms this is a real shape a non-After-Effects Lottie producer
+  /// ships: a code comment there specifically calls out Telegram omitting
+  /// the sibling opacity field in these same objects. A field with a
+  /// neutral After Effects default is filled in instead — see
+  /// [shapeContentFieldsPatched].
   final int malformedShapeContentRemoved;
 
   /// Out-of-range `lc`/`lj` (line cap/line join) values cleared from
@@ -111,8 +133,9 @@ class SanitizeResult {
   /// Animated properties with a keyframe `lottie` keeps but can never find
   /// an end value for, turned into a hold keyframe (`"h": 1`) so it holds
   /// its own start value. `lottie` takes a missing `e` from the next
-  /// keyframe's `s`; with no next keyframe to borrow from — typically a
-  /// property left with a single keyframe and no `e` — the end value stays
+  /// keyframe's `s`; when the next keyframe has no `s` to borrow either (or,
+  /// before `lottie` 3.7, when there's no next keyframe at all — a property
+  /// left with a single keyframe and no `e`) the end value stays
   /// `null`, and a number, point or color animation (rotation, a trim
   /// path's start/end, a fill color...) throws `Missing values for
   /// keyframe.` the first time the property is drawn — when its layer comes
@@ -134,6 +157,71 @@ class SanitizeResult {
   /// is. Each entry is `"<layer descriptor>: <dotted property path>"`.
   final List<String> propertiesWithEmptyKeyframes;
 
+  /// Shape-content fields filled in or cleared, rather than the whole item
+  /// removed, because they have a neutral value After Effects itself uses
+  /// by default: a missing rectangle roundness, polystar rotation, outer
+  /// roundness or (on a star) inner roundness, Trim Paths offset, or
+  /// Repeater offset becomes `0`; a Repeater transform's missing start/end
+  /// opacity becomes `100`; and a Trim Paths mode (`m`) other than `1`/`2`
+  /// is cleared, falling back to "simultaneously". `lottie` reads each with
+  /// no fallback, so leaving one out crashes the whole animation.
+  final int shapeContentFieldsPatched;
+
+  /// Shape paths (a path item's `ks`, a mask's `pt`) whose in/out tangent
+  /// lists (`i`/`o`) were missing or shorter than the vertex list (`v`),
+  /// padded with `[0, 0]` — a straight segment, which is what a vertex with
+  /// no tangent is in After Effects. `lottie` indexes the tangents by vertex
+  /// and throws a `RangeError`, or `Shape data was missing information.`
+  /// when a list is absent.
+  final int shapePathsRepaired;
+
+  /// Gradients whose color-stop count (`g.p`) asked for more stops than
+  /// their color list holds — or for none at all — lowered to what the
+  /// shortest color list (static, or any keyframe's) actually has. `lottie`
+  /// reads `p` stops of four numbers each and runs past the end of the list
+  /// otherwise.
+  final int gradientColorCountsFixed;
+
+  /// Separated-dimensions positions (`{"s": true, "x": .., "y": ..}`) given
+  /// only one of `x`/`y` (or a non-object one), whose missing axis became a
+  /// static `0`; or a transform's position with neither a value nor any
+  /// axis, removed, as a transform without a position is valid. `lottie`
+  /// null-checks both axes when there's no combined value (`k`).
+  final int splitPositionsFixed;
+
+  /// Animatable values whose value was a number written as a string —
+  /// `"k": "100"`, `"k": ["50", "50"]`, or such a keyframe value — turned
+  /// back into numbers. `lottie`'s parser doesn't accept a string there and
+  /// throws while loading.
+  final int numericStringValuesFixed;
+
+  /// Layers whose `parent` link was removed because following parents from
+  /// it leads back to itself — a layer parented to itself (including a
+  /// layer with no `ind` and `"parent": 0`, since `lottie` gives such a
+  /// layer the index `0`) or a loop through several layers. `lottie` walks
+  /// the parent chain until it ends, so a loop hangs the app forever while
+  /// the list of parents grows until it runs out of memory.
+  final int parentCyclesBroken;
+
+  /// Precomp layers removed because they point (directly or through other
+  /// precomps) back to a precomp that contains them, so building the render
+  /// tree never ends and overflows the stack.
+  final int precompCycleLayersRemoved;
+
+  /// `1` when the root's Bodymovin version (`v`) was rewritten — padded to
+  /// three parts (`"5.7"` becomes `"5.7.0"`) or removed when it isn't a
+  /// dotted version at all — `0` otherwise. `lottie` parses exactly three
+  /// integer parts with no fallback and throws on anything else.
+  final int malformedVersionFixed;
+
+  /// Diagnostics only, not auto-fixed: root settings `lottie` can't play
+  /// with — a frame rate (`fr`) missing or not above `0`, or a width/height
+  /// (`w`/`h`) missing or below `1`. In a debug build `lottie` fails an
+  /// assertion on load; in release it draws nothing (a `NaN` size) or never
+  /// advances. There's no value to infer one from, so each is reported
+  /// instead, as `"<key>: <problem>"`.
+  final List<String> compositionSettingsProblems;
+
   bool get changed =>
       audioLayersRemoved > 0 ||
       emptyPrecompsRemoved > 0 ||
@@ -144,7 +232,15 @@ class SanitizeResult {
       maskEntriesRemoved > 0 ||
       malformedShapeContentRemoved > 0 ||
       invalidStrokeCapsOrJoinsFixed > 0 ||
-      keyframesWithoutEndValueFixed > 0;
+      keyframesWithoutEndValueFixed > 0 ||
+      shapeContentFieldsPatched > 0 ||
+      shapePathsRepaired > 0 ||
+      gradientColorCountsFixed > 0 ||
+      splitPositionsFixed > 0 ||
+      numericStringValuesFixed > 0 ||
+      parentCyclesBroken > 0 ||
+      precompCycleLayersRemoved > 0 ||
+      malformedVersionFixed > 0;
 }
 
 /// Removes crashing/dead layers, assets, masks, and shape content from
@@ -171,6 +267,9 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
   // numeric asset id can never actually be reached, since `refId` is always
   // read as a string.
   final validStringAssetIds = validAssetIds.whereType<String>().toSet();
+  final slotIds = _slotIds(doc);
+
+  final malformedVersionFixed = _fixVersion(doc) ? 1 : 0;
 
   var audioRemoved = 0;
   var precompBadRefRemoved = 0;
@@ -189,12 +288,9 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
           return true;
         }
       }
-      if (l['ty'] == _textLayerType) {
-        final t = l['t'];
-        if (t is! Map || !t.containsKey('d')) {
-          textMissingDataRemoved++;
-          return true;
-        }
+      if (l['ty'] == _textLayerType && !_hasTextDocument(l['t'], slotIds)) {
+        textMissingDataRemoved++;
+        return true;
       }
       return false;
     });
@@ -210,6 +306,13 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     }
     return false;
   });
+
+  // Before pruning, so a precomp only reachable through the layer that
+  // closed a loop goes with it.
+  final precompCycleLayersRemoved = _removePrecompCycles(
+    _layersOf(doc),
+    assets,
+  );
 
   // Only remove an asset once no layer refId's it anymore — even if it's
   // empty: a preComp layer may intentionally point to an empty precomp (an
@@ -233,29 +336,69 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     return true;
   });
 
+  // First of the per-property passes: every later one expects numbers where
+  // `lottie` does.
+  var numericStringValuesFixed = 0;
+  _forEachLayerList(doc, assets, (layers) {
+    for (final l in layers) {
+      numericStringValuesFixed += _coerceNumericStrings(l);
+    }
+  });
+
   var maskEntriesRemoved = 0;
+  var shapePathsRepaired = 0;
   _forEachLayerList(doc, assets, (layers) {
     for (final l in layers) {
       if (l is Map && l['masksProperties'] is List) {
         final masks = l['masksProperties'] as List;
-        final before = masks.length;
-        masks.removeWhere(
-          (m) =>
-              !(m is Map &&
-                  m.containsKey('mode') &&
-                  m.containsKey('pt') &&
-                  m.containsKey('o')),
-        );
-        maskEntriesRemoved += before - masks.length;
+        masks.removeWhere((m) {
+          if (m is! Map ||
+              m['mode'] == null ||
+              m['pt'] == null ||
+              m['o'] == null) {
+            maskEntriesRemoved++;
+            return true;
+          }
+          switch (_repairPathProperty(m['pt'], slotIds)) {
+            case _Repair.unusable:
+              maskEntriesRemoved++;
+              return true;
+            case _Repair.repaired:
+              shapePathsRepaired++;
+            case _Repair.untouched:
+              break;
+          }
+          return false;
+        });
       }
     }
   });
 
   var malformedShapeContentRemoved = 0;
   var invalidStrokeCapsOrJoinsFixed = 0;
+  var shapeContentFieldsPatched = 0;
+  var gradientColorCountsFixed = 0;
+  var splitPositionsFixed = 0;
+
+  /// Fixes a transform's separated-dimensions position in place; a
+  /// transform without a position is valid, so an unusable one just goes.
+  void fixTransformPosition(dynamic transform) {
+    if (transform is Map &&
+        _fixSplitPosition(transform, 'p', slotIds, optional: true) ==
+            _Repair.repaired) {
+      splitPositionsFixed++;
+    }
+  }
+
   void pruneShapeContent(List<dynamic> items) {
     items.removeWhere((item) {
-      if (item is! Map) return false;
+      // `lottie` reads each entry as an object and its `ty` as a string
+      // (a number is coerced); anything else leaves its JSON reader stuck
+      // mid-object, failing the whole file.
+      if (item is! Map || (item['ty'] is! String && item['ty'] is! num)) {
+        malformedShapeContentRemoved++;
+        return true;
+      }
       // Groups are the only nesting shape in the schema; recurse into
       // their own items before deciding anything about the group itself.
       if (item['ty'] == 'gr' && item['it'] is List) {
@@ -265,6 +408,34 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
         malformedShapeContentRemoved++;
         return true;
       }
+      // The repairs below that can find an item beyond repair run before
+      // anything is patched, so a removed item counts once, as removed.
+      // An item has at most one of them: a position, a path or a gradient.
+      final repair = switch (item['ty']) {
+        'rc' ||
+        'el' ||
+        'sr' => _fixSplitPosition(item, 'p', slotIds, optional: false),
+        'sh' => _repairPathProperty(item['ks'], slotIds),
+        'gf' || 'gs' => _fixGradientColorCount(item),
+        _ => _Repair.untouched,
+      };
+      if (repair == _Repair.unusable) {
+        malformedShapeContentRemoved++;
+        return true;
+      }
+      if (repair == _Repair.repaired) {
+        switch (item['ty']) {
+          case 'sh':
+            shapePathsRepaired++;
+          case 'gf' || 'gs':
+            gradientColorCountsFixed++;
+          default:
+            splitPositionsFixed++;
+        }
+      }
+      shapeContentFieldsPatched += _patchShapeContentDefaults(item);
+      if (item['ty'] == 'tr') fixTransformPosition(item);
+      if (item['ty'] == 'rp') fixTransformPosition(item['tr']);
       if (_clearInvalidCapOrJoin(item)) {
         invalidStrokeCapsOrJoinsFixed++;
       }
@@ -274,10 +445,17 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
 
   _forEachLayerList(doc, assets, (layers) {
     for (final l in layers) {
-      if (l is Map && l['shapes'] is List) {
+      if (l is! Map) continue;
+      fixTransformPosition(l['ks']);
+      if (l['shapes'] is List) {
         pruneShapeContent(l['shapes'] as List);
       }
     }
+  });
+
+  var parentCyclesBroken = 0;
+  _forEachLayerList(doc, assets, (layers) {
+    parentCyclesBroken += _breakParentCycles(layers);
   });
 
   var keyframesWithoutEndValueFixed = 0;
@@ -319,6 +497,15 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     }
   });
 
+  final compositionSettingsProblems = <String>[
+    if (doc['fr'] is! num || (doc['fr'] as num) <= 0)
+      'fr: frame rate is ${doc['fr'] ?? 'missing'}, must be above 0',
+    for (final key in const ['w', 'h'])
+      if (doc[key] is! num || (doc[key] as num).toInt() < 1)
+        '$key: ${key == 'w' ? 'width' : 'height'} is '
+            '${doc[key] ?? 'missing'}, must be at least 1',
+  ];
+
   return SanitizeResult(
     audioLayersRemoved: audioRemoved,
     emptyPrecompsRemoved: emptyPrecompsRemoved,
@@ -332,6 +519,15 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     invalidStrokeCapsOrJoinsFixed: invalidStrokeCapsOrJoinsFixed,
     keyframesWithoutEndValueFixed: keyframesWithoutEndValueFixed,
     propertiesWithEmptyKeyframes: emptyKeyframes,
+    shapeContentFieldsPatched: shapeContentFieldsPatched,
+    shapePathsRepaired: shapePathsRepaired,
+    gradientColorCountsFixed: gradientColorCountsFixed,
+    splitPositionsFixed: splitPositionsFixed,
+    numericStringValuesFixed: numericStringValuesFixed,
+    parentCyclesBroken: parentCyclesBroken,
+    precompCycleLayersRemoved: precompCycleLayersRemoved,
+    malformedVersionFixed: malformedVersionFixed,
+    compositionSettingsProblems: compositionSettingsProblems,
   );
 }
 
@@ -383,25 +579,87 @@ Set<String> _reachableAssetIds(List<dynamic> rootLayers, List<dynamic> assets) {
 }
 
 /// Whether a shape-content item has every field its own `ty` requires to
-/// parse without crashing. Only `gf`/`gs`/`st` have a known requirement;
-/// every other content type (including `gr`, whose own nested items are
-/// checked separately) is left alone.
+/// parse without crashing, other than those [_patchShapeContentDefaults]
+/// fills in. Each is one `lottie`'s parser for that type reads with a
+/// non-null assertion or into a `late` local; a key set to `null` fails the
+/// same way as a missing one. Every other content type (including `gr`,
+/// whose own nested items are checked separately, and `tr`, all of whose
+/// fields are optional) is left alone.
 bool _hasRequiredShapeContentFields(Map item) {
+  bool has(String key) => item[key] != null;
   switch (item['ty']) {
     case 'gf':
-      return _hasGradientColorField(item) &&
-          item.containsKey('s') &&
-          item.containsKey('e');
+      return _hasGradientColorField(item) && has('s') && has('e');
     case 'gs':
-      return _hasGradientColorField(item) &&
-          item.containsKey('s') &&
-          item.containsKey('e') &&
-          item.containsKey('w');
+      return _hasGradientColorField(item) && has('s') && has('e') && has('w');
     case 'st':
-      return item.containsKey('c') && item.containsKey('w');
+      return has('c') && has('w');
+    case 'fl':
+      return has('c');
+    case 'rc' || 'el':
+      return has('p') && has('s');
+    case 'sr':
+      // Only a star (`sy` 1) draws an inner radius; a polygon never reads it.
+      return has('pt') &&
+          has('p') &&
+          has('or') &&
+          (item['sy'] != 1 || has('ir'));
+    case 'sh':
+      return has('ks');
+    case 'rd':
+      return has('r');
+    case 'tm':
+      return has('s') && has('e');
+    case 'rp':
+      return has('c') && item['tr'] is Map;
+    case 'mm':
+      return has('mm');
     default:
       return true;
   }
+}
+
+/// Fills in the shape-content fields `lottie` requires but that have a
+/// neutral After Effects default, and clears an out-of-range Trim Paths
+/// mode. Returns how many fields changed. See
+/// [SanitizeResult.shapeContentFieldsPatched].
+int _patchShapeContentDefaults(Map item) {
+  var patched = 0;
+  void fill(Map target, String key, num value) {
+    if (target[key] == null) {
+      target[key] = <String, dynamic>{'a': 0, 'k': value};
+      patched++;
+    }
+  }
+
+  switch (item['ty']) {
+    case 'rc':
+      fill(item, 'r', 0);
+    case 'sr':
+      fill(item, 'r', 0);
+      fill(item, 'os', 0);
+      if (item['sy'] == 1) fill(item, 'is', 0);
+    case 'tm':
+      fill(item, 'o', 0);
+      // `lottie` knows modes 1 (simultaneously) and 2 (individually) and
+      // throws on any other; with no `m` it uses the first.
+      final m = item['m'];
+      if ((m is num && m != 1 && m != 2) ||
+          (m == null && item.containsKey('m'))) {
+        item.remove('m');
+        patched++;
+      }
+    case 'rp':
+      fill(item, 'o', 0);
+      // The Repeater's own transform is the only one whose start/end
+      // opacity `lottie` reads unconditionally.
+      final tr = item['tr'];
+      if (tr is Map) {
+        fill(tr, 'so', 100);
+        fill(tr, 'eo', 100);
+      }
+  }
+  return patched;
 }
 
 /// Whether a `gf`/`gs` item's gradient-color container (`g`) is present
@@ -409,7 +667,347 @@ bool _hasRequiredShapeContentFields(Map item) {
 /// needs to ever assign a non-null value.
 bool _hasGradientColorField(Map item) {
   final g = item['g'];
-  return g is Map && g.containsKey('k');
+  return g is Map && g['k'] != null;
+}
+
+/// The outcome of a repair that may find its target beyond repair.
+enum _Repair { untouched, repaired, unusable }
+
+/// Ids of the root `slots` `lottie` can read: a property carrying one of
+/// them as `sid` takes its value from the slot instead of its own `k`.
+Set<String> _slotIds(Map<String, dynamic> doc) {
+  final slots = doc['slots'];
+  if (slots is! Map) return const {};
+  return {
+    for (final entry in slots.entries)
+      if (entry.key is String &&
+          entry.value is Map &&
+          (entry.value as Map)['p'] is Map)
+        entry.key as String,
+  };
+}
+
+/// Whether [property] takes its value from a slot `lottie` can resolve.
+bool _resolvesSlot(Map property, Set<String> slotIds) {
+  final sid = property['sid'];
+  return sid is String && slotIds.contains(sid);
+}
+
+/// Whether a text layer's `t` holds document data `lottie` can build the
+/// layer from: a `d` object with at least one keyframe, or a slot for it.
+bool _hasTextDocument(dynamic t, Set<String> slotIds) {
+  if (t is! Map) return false;
+  final d = t['d'];
+  if (d is! Map) return false;
+  if (_resolvesSlot(d, slotIds)) return true;
+  final k = d['k'];
+  return k != null && !(k is List && k.isEmpty);
+}
+
+/// Makes the root's Bodymovin version (`v`) something `lottie` can parse —
+/// at least three dot-separated integers — padding a shorter one with `0`
+/// or removing one that isn't a dotted version at all (without `v`, `lottie`
+/// skips its version check). Returns whether `v` changed.
+bool _fixVersion(Map<String, dynamic> doc) {
+  if (!doc.containsKey('v')) return false;
+  final v = doc['v'];
+  // `lottie` reads `v` as a string; its JSON reader turns a number into one.
+  final text = v is String ? v : (v is num ? '$v' : null);
+  if (text != null) {
+    final parts = text.split('.');
+    final numbers = parts.map(int.tryParse).toList();
+    if (parts.length >= 3 && numbers.take(3).every((n) => n != null)) {
+      return false;
+    }
+    if (numbers.every((n) => n != null)) {
+      doc['v'] = [
+        ...parts,
+        for (var i = parts.length; i < 3; i++) '0',
+      ].join('.');
+      return true;
+    }
+  }
+  doc.remove('v');
+  return true;
+}
+
+/// Fixes the position at `owner[key]` when it's split into separate `x`/`y`
+/// dimensions but one of them is missing (or isn't an object): the missing
+/// axis becomes a static `0`. A position with neither a combined value
+/// (`k`), nor any axis, nor a slot is removed when [optional] (a transform's
+/// position), or reported [_Repair.unusable] otherwise (a shape's, which
+/// `lottie` requires). A position that's absent or not an object is left
+/// to the required-field checks. See [SanitizeResult.splitPositionsFixed].
+_Repair _fixSplitPosition(
+  Map owner,
+  String key,
+  Set<String> slotIds, {
+  required bool optional,
+}) {
+  final position = owner[key];
+  if (position is! Map ||
+      position.containsKey('k') ||
+      _resolvesSlot(position, slotIds)) {
+    return _Repair.untouched;
+  }
+  if (position.containsKey('x') || position.containsKey('y')) {
+    var repaired = false;
+    for (final axis in const ['x', 'y']) {
+      if (position[axis] is! Map) {
+        position[axis] = <String, dynamic>{'a': 0, 'k': 0};
+        repaired = true;
+      }
+    }
+    return repaired ? _Repair.repaired : _Repair.untouched;
+  }
+  if (!optional) return _Repair.unusable;
+  owner.remove(key);
+  return _Repair.repaired;
+}
+
+/// Repairs every shape path in a path property (a path item's `ks` or a
+/// mask's `pt`) — static, wrapped in a one-element list, or in any
+/// keyframe's `s`/`e` — by padding its tangent lists to the length of its
+/// vertex list. [_Repair.unusable] when one has no vertex list at all.
+/// See [SanitizeResult.shapePathsRepaired].
+_Repair _repairPathProperty(dynamic property, Set<String> slotIds) {
+  if (property is! Map || _resolvesSlot(property, slotIds)) {
+    return _Repair.untouched;
+  }
+  var result = _Repair.untouched;
+  void repair(dynamic data) {
+    if (data is! Map) return;
+    final r = _repairPathData(data);
+    if (r == _Repair.unusable) {
+      result = _Repair.unusable;
+    } else if (r == _Repair.repaired && result == _Repair.untouched) {
+      result = _Repair.repaired;
+    }
+  }
+
+  final k = property['k'];
+  if (k is Map) {
+    repair(k);
+  } else if (k is List) {
+    for (final entry in k) {
+      if (entry is Map && entry.containsKey('t')) {
+        // A keyframe: its values are wrapped in a one-element list.
+        for (final value in [entry['s'], entry['e']]) {
+          if (value is List) {
+            value.forEach(repair);
+          } else {
+            repair(value);
+          }
+        }
+      } else {
+        repair(entry);
+      }
+    }
+  }
+  return result;
+}
+
+/// Pads one path's `i`/`o` tangent lists with `[0, 0]` up to the length of
+/// its `v` vertex list. [_Repair.unusable] when `v` isn't a list.
+_Repair _repairPathData(Map data) {
+  final vertices = data['v'];
+  if (vertices is! List) return _Repair.unusable;
+  var repaired = false;
+  for (final key in const ['i', 'o']) {
+    final tangents = data[key];
+    if (tangents is List && tangents.length >= vertices.length) continue;
+    data[key] = [
+      if (tangents is List) ...tangents,
+      for (
+        var i = tangents is List ? tangents.length : 0;
+        i < vertices.length;
+        i++
+      )
+        <num>[0, 0],
+    ];
+    repaired = true;
+  }
+  return repaired ? _Repair.repaired : _Repair.untouched;
+}
+
+/// Lowers a `gf`/`gs` item's color-stop count (`g.p`) to what its shortest
+/// color list holds, when it asks for more — or for none. Each stop takes
+/// four numbers (position, red, green, blue) at the start of the list.
+/// [_Repair.unusable] when a list can't hold even one stop. See
+/// [SanitizeResult.gradientColorCountsFixed].
+_Repair _fixGradientColorCount(Map item) {
+  final g = item['g'] as Map;
+  final property = g['k'];
+  if (property is! Map) return _Repair.untouched;
+  final k = property['k'];
+  if (k is! List) return _Repair.untouched;
+  final lengths = <int>[
+    if (k.isNotEmpty && k.every((e) => e is num))
+      k.length
+    else
+      for (final keyframe in k)
+        if (keyframe is Map)
+          for (final value in [keyframe['s'], keyframe['e']])
+            if (value is List) value.length,
+  ];
+  if (lengths.isEmpty) return _Repair.untouched;
+  final maxStops = lengths.reduce(min) ~/ 4;
+  if (maxStops < 1) return _Repair.unusable;
+  final p = g['p'];
+  // No `p` (or -1): `lottie` counts the stops from each list itself.
+  if (p is! num || p == -1 || (p >= 1 && p <= maxStops)) {
+    return _Repair.untouched;
+  }
+  g['p'] = maxStops;
+  return _Repair.repaired;
+}
+
+/// Turns numbers written as strings back into numbers in every animatable
+/// value under [node]: a `k` that is one, a `k` list of them, or such a
+/// keyframe `s`/`e`. Returns how many properties changed. See
+/// [SanitizeResult.numericStringValuesFixed].
+int _coerceNumericStrings(dynamic node) {
+  var fixed = 0;
+  if (node is Map) {
+    if (node.containsKey('k') && _coerceAnimatableValue(node)) fixed++;
+    for (final value in node.values) {
+      fixed += _coerceNumericStrings(value);
+    }
+  } else if (node is List) {
+    for (final value in node) {
+      fixed += _coerceNumericStrings(value);
+    }
+  }
+  return fixed;
+}
+
+bool _coerceAnimatableValue(Map property) {
+  final k = property['k'];
+  if (k is String) {
+    final number = _parseNumber(k);
+    if (number == null) return false;
+    property['k'] = number;
+    return true;
+  }
+  if (k is! List) return false;
+  final numbers = _coerceNumberList(k);
+  if (numbers != null) {
+    property['k'] = numbers;
+    return true;
+  }
+  var changed = false;
+  for (final keyframe in k) {
+    if (keyframe is! Map || !keyframe.containsKey('t')) continue;
+    for (final key in const ['s', 'e']) {
+      final value = keyframe[key];
+      final numbers = value is List ? _coerceNumberList(value) : null;
+      if (numbers != null) {
+        keyframe[key] = numbers;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/// [list] as numbers when it's all numbers, some written as strings;
+/// otherwise `null`. A new list, since [list] may only hold strings.
+List<dynamic>? _coerceNumberList(List list) {
+  if (!list.any((e) => e is String)) return null;
+  if (!list.every(
+    (e) => e is num || (e is String && _parseNumber(e) != null),
+  )) {
+    return null;
+  }
+  return [for (final e in list) e is String ? _parseNumber(e) : e];
+}
+
+/// A finite number spelled by [text], or `null` (JSON has no NaN/Infinity).
+num? _parseNumber(String text) {
+  final number = num.tryParse(text.trim());
+  return number != null && number.isFinite ? number : null;
+}
+
+/// Removes every precomp layer that leads back into a precomp containing
+/// it, so following `refId`s from the root always ends. Only precomps
+/// reachable from the root are walked: `lottie` builds nothing else, and
+/// the asset pruning that follows drops the rest. Returns how many layers
+/// were removed. See [SanitizeResult.precompCycleLayersRemoved].
+int _removePrecompCycles(List<dynamic> rootLayers, List<dynamic> assets) {
+  final layersById = <String, List<dynamic>>{
+    for (final a in assets)
+      if (a is Map && a['id'] is String && a['layers'] is List)
+        a['id'] as String: a['layers'] as List,
+  };
+  var removed = 0;
+  final inProgress = <String>{};
+  final done = <String>{};
+
+  void visit(List<dynamic> layers) {
+    layers.removeWhere((l) {
+      if (l is! Map || l['ty'] != _precompLayerType) return false;
+      final refId = l['refId'];
+      if (refId is! String) return false;
+      if (inProgress.contains(refId)) {
+        removed++;
+        return true;
+      }
+      final child = layersById[refId];
+      if (child != null && !done.contains(refId)) {
+        inProgress.add(refId);
+        visit(child);
+        inProgress.remove(refId);
+        done.add(refId);
+      }
+      return false;
+    });
+  }
+
+  visit(rootLayers);
+  return removed;
+}
+
+/// Removes the `parent` link that closes each loop in one layer list's
+/// parent chains. Mirrors how `lottie` links parents: walking the list
+/// backward, it files every layer it builds (types 0-5) under its `ind`
+/// (`0` when missing), so on a duplicate `ind` the first layer wins, then
+/// looks each `parent` (`-1` when missing) up there. Returns how many links
+/// were removed. See [SanitizeResult.parentCyclesBroken].
+int _breakParentCycles(List<dynamic> layers) {
+  int intOr(dynamic value, int fallback) =>
+      value is num ? value.toInt() : fallback;
+
+  final byInd = <int, Map>{};
+  for (var i = layers.length - 1; i >= 0; i--) {
+    final l = layers[i];
+    if (l is! Map) continue;
+    final ty = l['ty'];
+    if (ty is! num || ty < 0 || ty > _textLayerType) continue;
+    byInd[intOr(l['ind'], 0)] = l;
+  }
+
+  var broken = 0;
+  final acyclic = Set<Map>.identity();
+  // In list order, so of a loop's links the one met last goes.
+  for (final start in layers) {
+    if (start is! Map || !identical(byInd[intOr(start['ind'], 0)], start)) {
+      continue;
+    }
+    final chain = <Map>[];
+    Map? current = start;
+    while (current != null && !acyclic.contains(current)) {
+      if (chain.any((m) => identical(m, current))) {
+        // The last layer walked is the one whose parent closes the loop.
+        chain.last.remove('parent');
+        broken++;
+        break;
+      }
+      chain.add(current);
+      current = byInd[intOr(current['parent'], -1)];
+    }
+    acyclic.addAll(chain);
+  }
+  return broken;
 }
 
 /// Clears an out-of-range `lc`/`lj` from a `gs`/`st` shape-content item (the

@@ -77,9 +77,9 @@ class Diagnosis {
   final SanitizeResult sanitize;
 
   /// Auto-oriented layers (`"ao": 1`) that `fix` will bake into plain
-  /// rotation keyframes. `lottie`'s own auto-orient rotates them by the
-  /// wrong amount — a layer on a curved motion path spins instead of banking
-  /// along it — see `bakeAutoOrient`.
+  /// rotation keyframes. `lottie`'s own auto-orient only approximates the
+  /// heading, drops it while the layer stands still, and before 3.7 spun the
+  /// layer instead of banking it along its path — see `bakeAutoOrient`.
   final int autoOrientLayersToBake;
 
   /// Auto-oriented layers `fix` will leave as-is — 3D layers, or a position/
@@ -108,6 +108,7 @@ class Diagnosis {
       sanitize.changed ||
       sanitize.layersMissingTransform.isNotEmpty ||
       sanitize.propertiesWithEmptyKeyframes.isNotEmpty ||
+      sanitize.compositionSettingsProblems.isNotEmpty ||
       autoOrientLayersToBake > 0 ||
       skippedAutoOrientLayers.isNotEmpty ||
       effects.changed ||

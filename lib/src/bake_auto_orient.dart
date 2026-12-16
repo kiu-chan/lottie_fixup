@@ -1,18 +1,18 @@
 /// Bakes After Effects' Auto-Orient ("Orient Along Path", `"ao": 1`) into
 /// plain rotation keyframes, so `lottie` never runs its own auto-orient code.
 ///
-/// `lottie` does implement auto-orient, but its transform matrix
-/// (`TransformKeyframeAnimation.getMatrix`, still the case in 3.5.1) gets it
-/// wrong twice over:
+/// `lottie` before 3.7 got auto-orient wrong twice over: it passed the
+/// direction of travel to `Matrix4.rotateZ` in degrees where it takes
+/// radians, so a layer that should bank 60° along a curved motion path spun
+/// nearly 10 full turns, and it ignored the layer's own rotation (`r`) while
+/// `ao` was on. Since 3.7 `lottie` orients the layer itself, from where the
+/// layer is a frame before and a frame after: an approximation of the
+/// path's tangent, and none at all while the layer stands still — mid-path
+/// pauses snap back to the layer's unrotated angle until it moves again,
+/// where After Effects keeps facing along the path. Baking also makes the
+/// file play the same in any player, including `lottie` before 3.7.
 ///
-/// - It converts the direction of travel to degrees, then passes that number
-///   to `Matrix4.rotateZ`, which takes radians. A layer that should bank 60°
-///   along a curved motion path is drawn turning 60 radians — nearly 10 full
-///   spins — with an extra jolt wherever its heading crosses ±180°.
-/// - While `ao` is on, it ignores the layer's own rotation (`r`) entirely,
-///   where After Effects adds the two together.
-///
-/// This works out what After Effects shows instead, writes it into `r`, and
+/// This works out what After Effects shows, writes it into `r`, and
 /// turns `ao` off: the tangent of the spatial motion path at the layer's
 /// position along it — honoring each segment's temporal easing and the same
 /// arc-length mapping `lottie` uses to move the layer, and never flipping

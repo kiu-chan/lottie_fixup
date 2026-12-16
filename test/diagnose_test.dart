@@ -132,6 +132,9 @@ void main() {
 
     test('no issues on a clean document', () {
       final doc = {
+        'fr': 24,
+        'w': 100,
+        'h': 100,
         'op': 24,
         'layers': [
           {'ty': 4, 'ks': <String, dynamic>{}},
