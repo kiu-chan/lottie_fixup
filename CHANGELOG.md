@@ -100,6 +100,69 @@
     not above `0`, or a width/height missing or below `1`. `diagnose` counts
     them as issues.
   - A property that takes its value from a slot (`sid`) is left alone.
+- **Reads every value the way `lottie` reads it.** `lottie`'s JSON reader
+  throws on any value that isn't exactly the type it reads there, which a
+  file written by a script or a tool other than After Effects easily isn't.
+  `sanitizeCrashingLayers` now walks everything `lottie` 3.8.2 parses, and
+  only that, and fixes each such value, every case confirmed by loading it
+  with `lottie`:
+  - New `mistypedValuesFixed`: `null` where a value goes (a JSON writer's
+    NaN) is removed, and is `0` in a list of numbers, as lottie-web reads
+    it; a `0`/`1` where a flag goes (`"hd": 1`, a path's `"c": 1`) becomes
+    a boolean, and a boolean where a number goes (`"h": true`,
+    `"ao": true`) a number; a fraction where a whole number goes is rounded
+    for a quantity (text tracking `"tr": 12.5`, a solid's or image's size)
+    and removed for a code (`"bm": 1.5`, a direction); a layer index that
+    isn't whole is renumbered, its children's parent links with it; a
+    matte or blend mode below 0 is removed, and a layer type below 0 makes
+    a null layer, as lottie-web plays a type it doesn't know; an object or
+    list of the wrong JSON type, or an easing handle `lottie` can't read,
+    is removed.
+  - New `malformedEntriesRemoved`: an entry that isn't an object in a list
+    of layers, markers, fonts, glyphs, dashes, text animators, layer
+    effects or keyframes, and a dash with no length.
+  - New `keyframesWithoutStartValueFixed`: a keyframe with no value takes
+    the one its previous keyframe ends on (legacy `e`), or is dropped.
+  - New `componentCountsFixed`: a color with fewer than 3 or more than 4
+    numbers, a scale or point with 1, a single number written as more
+    (`"k": [100, 100]` for an opacity), a text box with other than 2.
+  - New `glyphShapesGrouped`: a glyph shape outside a group, which
+    `lottie` casts to one, is put in one.
+  - **`propertiesWithEmptyKeyframes` is now fixed, not only reported**: an
+    animated value with no keyframes or value `lottie` can read is
+    removed, so `lottie` uses its default; one it can't do without takes
+    its shape item, mask or text layer with it. A slot left without a value
+    is removed. The CLI no longer prints these as "may still crash".
+  - A precomp layer naming an image asset is removed like one naming
+    nothing (`precompLayersWithBadRefRemoved`), an asset entry that isn't
+    an object like one with no id (`assetsMissingIdRemoved`), a gradient's
+    opacity stops ending in half a stop lose the half
+    (`gradientColorCountsFixed`), a path's tangent that isn't a point
+    becomes a straight one (`shapePathsRepaired`), and a glyph's shapes
+    are checked like a layer's (`malformedShapeContentRemoved`).
+  - Fixed: a precomp layer whose `refId` was a number was removed as
+    unresolvable, though `lottie` reads a numeric id and reference as the
+    same string and plays it. Numeric ids and references now become those
+    strings.
+- **Draws a file whose keys were reordered**, new `keysReordered`:
+  `lottie` skips every key before a shape item's `ty`, so a file whose
+  keys were sorted — stored in a PostgreSQL `jsonb` column, or written with
+  `sort_keys` — loaded but drew nothing. A shape's type, a gradient's stop
+  count, a Gaussian Blur's or Drop Shadow's type and their values' types
+  and names are put back before what `lottie` reads with them. Slots go
+  first when a property takes its value from its slot alone: `lottie`
+  threw on such a property when the slots came after it, as they usually
+  do. Bodymovin's own order, a path's `ind` or a direction before `ty`, is
+  left as it is.
+- **Restores files saved after lottie-web played them**, new
+  `lottieWebLayersRestored`: lottie-web makes the tangents of every path
+  and mask absolute in the animation it plays, and LottieFiles saves that
+  when you download an animation after changing its color palette
+  (lottie-flutter issue #359). lottie-web plays such a file, but `lottie`
+  drew every curve wrong, shapes ballooning into blobs. Each layer
+  lottie-web marked `"completed": true`, and in a document it marked
+  `"__complete": true` each glyph, gets relative tangents back, and the
+  marks and the precomp copies lottie-web added are removed.
 - All new `SanitizeResult` fields have defaults, so existing constructor
   calls keep compiling. The CLI reports each of them.
 - `closeTimeRemapGaps` reads a time remap's last value in legacy keyframes,

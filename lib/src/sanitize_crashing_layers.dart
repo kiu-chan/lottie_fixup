@@ -16,6 +16,9 @@ library;
 import 'dart:math' show min;
 import 'dart:typed_data' show Float32List;
 
+import 'lottie_web_data.dart';
+import 'normalize_document.dart';
+
 /// Lottie layer type for audio layers (`"ty": 6`).
 const int audioLayerType = 6;
 
@@ -51,6 +54,13 @@ class SanitizeResult {
     this.compositionSettingsProblems = const [],
     this.tooSmallMovesSnapped = 0,
     this.zeroRadiusPolygonsFixed = 0,
+    this.mistypedValuesFixed = 0,
+    this.malformedEntriesRemoved = 0,
+    this.keyframesWithoutStartValueFixed = 0,
+    this.componentCountsFixed = 0,
+    this.keysReordered = 0,
+    this.glyphShapesGrouped = 0,
+    this.lottieWebLayersRestored = 0,
   });
 
   /// Audio layers (`ty: 6`) removed. These ship without a transform block
@@ -77,7 +87,9 @@ class SanitizeResult {
   final List<String> layersMissingTransform;
 
   /// Precomp layers (`ty: 0`) removed because their `refId` didn't resolve
-  /// to any asset — missing, not a string, or no `assets[].id` matched.
+  /// to any precomp — missing, not a string, no `assets[].id` matched, or
+  /// the asset it names is an image (one with a file name `p`), which
+  /// `lottie` keeps apart from precomps.
   /// `composition.getPrecomps(refId)!` throws building the render tree for
   /// exactly this shape. Unlike a `refId` this package's own asset pruning
   /// might otherwise dangle (already guarded against by only ever removing
@@ -93,11 +105,12 @@ class SanitizeResult {
   /// as soon as the composition is displayed.
   final int textLayersMissingDataRemoved;
 
-  /// Asset entries removed because they have no usable `id` — missing,
-  /// `null`, a bool, an array, or an object (a number is fine; `lottie`'s
-  /// own JSON reader coerces it to a string with no error). Such an asset
-  /// can never legitimately be referenced by any `refId`, and `lottie`'s
-  /// parser crashes reading its own `id` while parsing the asset list —
+  /// Asset entries removed because they aren't an object, or have no
+  /// usable `id` — missing, `null`, a bool, an array, or an object (a
+  /// number is fine; `lottie`'s own JSON reader turns it into a string with
+  /// no error, and so does this package, see [mistypedValuesFixed]). Such
+  /// an asset can never legitimately be referenced by any `refId`, and
+  /// `lottie`'s parser crashes reading it while parsing the asset list —
   /// before any layer is even looked at.
   final int assetsMissingIdRemoved;
 
@@ -122,7 +135,8 @@ class SanitizeResult {
   /// ships: a code comment there specifically calls out Telegram omitting
   /// the sibling opacity field in these same objects. A field with a
   /// neutral After Effects default is filled in instead — see
-  /// [shapeContentFieldsPatched].
+  /// [shapeContentFieldsPatched]. A glyph's shapes (a font character's
+  /// `data.shapes`) are checked the same way.
   final int malformedShapeContentRemoved;
 
   /// Out-of-range `lc`/`lj` (line cap/line join) values cleared from
@@ -150,14 +164,22 @@ class SanitizeResult {
   /// normal shape, and `lottie`'s text animation handles it.
   final int keyframesWithoutEndValueFixed;
 
-  /// Diagnostics only, not auto-fixed: animatable-value-shaped objects
-  /// (`{"a":.., "k":..}`, or a gradient's `{"p":.., "k":..}`) found with a
-  /// missing or empty `k`. `lottie` crashes indexing the last element of an
-  /// empty keyframe list — but there's no principled default value to
-  /// inject for an arbitrary property (unlike the fixes above, which each
-  /// have one obvious safe outcome: drop the one broken piece), so this is
-  /// reported for hand investigation, the same way [layersMissingTransform]
-  /// is. Each entry is `"<layer descriptor>: <dotted property path>"`.
+  /// Animatable values `lottie` reads that have no value it can read, so it
+  /// throws on them: a `k` missing, `null` or an empty list (`lottie`
+  /// indexes the last keyframe of an empty list), only keyframes without a
+  /// value (`"k": [{}]`, see [keyframesWithoutStartValueFixed]), a value
+  /// of the wrong JSON type, or the property itself not an object. Each
+  /// entry is `"<layer descriptor>: <dotted property path>"`, or
+  /// `"slots: <id>.p"` for a slot's value.
+  ///
+  /// Since 1.3.0 these are fixed, not only reported: the property is
+  /// removed, so `lottie` falls back to its default, as it does for one
+  /// that's left out (a layer's opacity becomes 100%, a rotation 0); one it
+  /// can't do without takes its shape item, mask or text layer with it,
+  /// counted in [malformedShapeContentRemoved], [maskEntriesRemoved] or
+  /// [textLayersMissingDataRemoved]. A slot left without a value is
+  /// removed, so properties naming it keep their own. A property that
+  /// takes its value from a slot keeps it.
   final List<String> propertiesWithEmptyKeyframes;
 
   /// Shape-content fields filled in or cleared, rather than the whole item
@@ -173,16 +195,21 @@ class SanitizeResult {
   /// Shape paths (a path item's `ks`, a mask's `pt`) whose in/out tangent
   /// lists (`i`/`o`) were missing or shorter than the vertex list (`v`),
   /// padded with `[0, 0]` — a straight segment, which is what a vertex with
-  /// no tangent is in After Effects. `lottie` indexes the tangents by vertex
-  /// and throws a `RangeError`, or `Shape data was missing information.`
-  /// when a list is absent.
+  /// no tangent is in After Effects — or held a tangent that isn't a
+  /// point, which becomes `[0, 0]` too. `lottie` indexes the tangents by
+  /// vertex and throws a `RangeError`, or `Shape data was missing
+  /// information.` when a list is absent. A path with a vertex that isn't
+  /// a point can't be drawn and goes with its item or mask.
   final int shapePathsRepaired;
 
   /// Gradients whose color-stop count (`g.p`) asked for more stops than
   /// their color list holds — or for none at all — lowered to what the
   /// shortest color list (static, or any keyframe's) actually has. `lottie`
   /// reads `p` stops of four numbers each and runs past the end of the list
-  /// otherwise.
+  /// otherwise. Also counts gradients whose opacity stops, the pairs of
+  /// numbers after the color stops, end with half a pair: `lottie` runs
+  /// past its list of opacity stops reading it, so the dangling number is
+  /// dropped.
   final int gradientColorCountsFixed;
 
   /// Separated-dimensions positions (`{"s": true, "x": .., "y": ..}`) given
@@ -195,7 +222,9 @@ class SanitizeResult {
   /// Animatable values whose value was a number written as a string —
   /// `"k": "100"`, `"k": ["50", "50"]`, or such a keyframe value — turned
   /// back into numbers. `lottie`'s parser doesn't accept a string there and
-  /// throws while loading.
+  /// throws while loading. Also counts number fields written as strings
+  /// (`"ind": "1"`, `"ty": "4"`): `lottie` reads most of those, but this
+  /// package's own checks look for numbers there.
   final int numericStringValuesFixed;
 
   /// Layers whose `parent` link was removed because following parents from
@@ -245,6 +274,89 @@ class SanitizeResult {
   /// shows a dot of its stroke width in that frame.
   final int zeroRadiusPolygonsFixed;
 
+  /// Values `lottie`'s parser can't read as the type it reads them as, each
+  /// made one it can or removed so it falls back to its default: `null`
+  /// where `lottie` reads a value (a JSON writer's NaN, or a field left
+  /// empty), and in a list of numbers, where it becomes `0` as lottie-web
+  /// reads it; a `0`/`1` where `lottie` reads a boolean (`"hd": 1`, a
+  /// path's `"c": 1`) and a boolean where it reads a number (`"h": true`);
+  /// a fraction where it reads a whole number, rounded for a quantity (text
+  /// tracking `"tr": 12.5`, a solid's or image's size) and removed for a
+  /// code that only means something whole (a blend mode, a direction); a
+  /// layer index (`ind`) that isn't a whole number, renumbered along with
+  /// the parent links to it; a matte or blend mode below 0, removed; a
+  /// layer type below 0 or not a whole number, which becomes a null layer
+  /// (`3`), as lottie-web plays a layer of a type it doesn't know; an
+  /// object or list of the wrong JSON type (`"ks": 0`, `"shapes": {}`) or
+  /// an easing handle `lottie` can't read, removed; and an asset id or
+  /// reference written as a number, which becomes the string `lottie`
+  /// reads it as, so this package's own checks find it. Each of the others
+  /// throws while `lottie` parses the file.
+  final int mistypedValuesFixed;
+
+  /// Entries removed from a list `lottie` reads as objects because they
+  /// aren't one (`null`, a number...): layers, markers, fonts, glyphs, a
+  /// stroke's dashes, a text layer's animators, layer effects and their
+  /// values, and a property's keyframes; plus a stroke's dash or gap with
+  /// no length (`v`), which `lottie` null-checks. The parser throws on
+  /// each. Masks, shape items and assets that aren't objects are counted
+  /// in [maskEntriesRemoved], [malformedShapeContentRemoved] and
+  /// [assetsMissingIdRemoved].
+  final int malformedEntriesRemoved;
+
+  /// Keyframes with no start value (`s`) that `lottie` would keep — not the
+  /// last, which only ends the previous one — which throw `Missing values
+  /// for keyframe.` (or a null check) once drawn: one whose previous
+  /// keyframe has an end value (`e`, Bodymovin's legacy format) starts
+  /// from it, since that's the value the animation reaches there; any other
+  /// is dropped, as if it weren't there. A property left with no keyframe
+  /// that has a value is removed, see [propertiesWithEmptyKeyframes]. Not
+  /// to be confused with [keyframesWithoutEndValueFixed].
+  final int keyframesWithoutStartValueFixed;
+
+  /// Values with a number of components `lottie` can't read: a color with
+  /// fewer than three numbers gets `0` for the missing channels, and one
+  /// with more than four loses the extra; a point or scale written as one
+  /// number gets a second (`0` for a point, the same one for a scale, as a
+  /// uniform scale); a single number written as more (`"k": [100, 100]`
+  /// for an opacity) keeps the first; a text box's position or size
+  /// (`ps`/`sz`) keeps two numbers, or goes if it has fewer; a keyframe's
+  /// path list keeps its first path; and an easing handle of a size or
+  /// gradient point keeps two numbers per axis.
+  final int componentCountsFixed;
+
+  /// Objects whose keys were put in the order `lottie` needs to read them,
+  /// since its parser acts on some keys as soon as it meets them: a shape
+  /// item's type (`ty`), before which every key is skipped, so a file whose
+  /// keys were sorted — stored as PostgreSQL `jsonb`, or written with
+  /// `sort_keys` — draws nothing; a gradient's stop count (`p`), with which
+  /// it reads its colors; a layer effect's type, which a Gaussian Blur or
+  /// Drop Shadow is read from on; and a blur value's type and a drop
+  /// shadow value's name, which tell what the value is. Not a crash: the
+  /// file loads, but draws without these.
+  final int keysReordered;
+
+  /// Glyph shapes (a font character's `data.shapes`) that weren't in a
+  /// group, wrapped in one: `lottie` casts every top-level shape of a glyph
+  /// to a group and throws on any other. Each run of such shapes goes in
+  /// one group, so a path keeps the fill drawn after it.
+  final int glyphShapesGrouped;
+
+  /// Layers and glyphs saved after lottie-web had changed them in place.
+  /// When it loads an animation, lottie-web's data manager makes the
+  /// tangents of every path and mask absolute instead of relative to their
+  /// vertex, and a page or tool that saves that object again saves them
+  /// that way — LottieFiles does when you download an animation after
+  /// changing its color palette (lottie-flutter issue #359). lottie-web
+  /// skips such a file, but `lottie` reads the tangents as relative again,
+  /// so every curve comes out wrong. Each layer lottie-web marked
+  /// `"completed": true` gets relative tangents back and loses the mark, a
+  /// precomp layer also the copy of its precomp's layers lottie-web gave
+  /// it; and in a document it marked `"__complete": true`, so do the
+  /// glyphs it completed. Without the marks, lottie-web completes the file
+  /// again when it plays it. Not a crash: the file loads, but draws wrong.
+  final int lottieWebLayersRestored;
+
   bool get changed =>
       audioLayersRemoved > 0 ||
       emptyPrecompsRemoved > 0 ||
@@ -265,12 +377,27 @@ class SanitizeResult {
       precompCycleLayersRemoved > 0 ||
       malformedVersionFixed > 0 ||
       tooSmallMovesSnapped > 0 ||
-      zeroRadiusPolygonsFixed > 0;
+      zeroRadiusPolygonsFixed > 0 ||
+      propertiesWithEmptyKeyframes.isNotEmpty ||
+      mistypedValuesFixed > 0 ||
+      malformedEntriesRemoved > 0 ||
+      keyframesWithoutStartValueFixed > 0 ||
+      componentCountsFixed > 0 ||
+      keysReordered > 0 ||
+      glyphShapesGrouped > 0 ||
+      lottieWebLayersRestored > 0;
 }
 
 /// Removes crashing/dead layers, assets, masks, and shape content from
 /// [doc] in place, and prunes assets left unreferenced by that removal.
 SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
+  // First, since everything below reads what they leave: lottie-web's
+  // changes are undone before the paths it changed are looked at, then
+  // every value `lottie` reads is made one of the type it reads it as —
+  // ids included, so a numeric asset id or `refId` is a string from here.
+  final lottieWebLayersRestored = restoreLottieWebData(doc);
+  final normalized = normalizeDocument(doc);
+
   // Mutated in place throughout (rather than rebuilt and reassigned):
   // callers may pass a document with a more narrowly-typed nested list than
   // plain `List<dynamic>` (any `jsonDecode` output is fine, but a
@@ -279,19 +406,14 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
   // `doc['assets']` would then fail Dart's runtime covariant-generic check.
   final assets = (doc['assets'] as List?) ?? [];
 
-  // Asset ids usable enough for `lottie`'s own parser to read without
-  // crashing: a String, or a num (its JSON reader coerces a numeric id to
-  // a string with no error) -- anything else means the `late String id`
-  // local in its asset parser is never assigned.
-  final validAssetIds = <Object>{
+  // The precomps a precomp layer can name: `lottie` files an asset with a
+  // file name (`p`) as an image, apart from precomps, and reads an id as a
+  // string.
+  final precompIds = <String>{
     for (final a in assets)
-      if (a is Map && (a['id'] is String || a['id'] is num)) a['id'] as Object,
+      if (a is Map && a['id'] is String && !a.containsKey('p'))
+        a['id'] as String,
   };
-  // Only String ids are usable as a `refId` match, matching this file's
-  // own `_collectRefIds`/`_reachableAssetIds` strictness elsewhere: a
-  // numeric asset id can never actually be reached, since `refId` is always
-  // read as a string.
-  final validStringAssetIds = validAssetIds.whereType<String>().toSet();
   final slotIds = _slotIds(doc);
 
   final malformedVersionFixed = _fixVersion(doc) ? 1 : 0;
@@ -308,7 +430,7 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
       }
       if (l['ty'] == _precompLayerType) {
         final refId = l['refId'];
-        if (refId is! String || !validStringAssetIds.contains(refId)) {
+        if (refId is! String || !precompIds.contains(refId)) {
           precompBadRefRemoved++;
           return true;
         }
@@ -325,7 +447,7 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
 
   var assetsMissingIdRemoved = 0;
   assets.removeWhere((a) {
-    if (a is Map && a['id'] is! String && a['id'] is! num) {
+    if (a is! Map || (a['id'] is! String && a['id'] is! num)) {
       assetsMissingIdRemoved++;
       return true;
     }
@@ -362,8 +484,10 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
   });
 
   // First of the per-property passes: every later one expects numbers where
-  // `lottie` does.
-  var numericStringValuesFixed = 0;
+  // `lottie` does. The values `lottie` reads were normalized already; this
+  // also covers those only this package reads (an effect's values, which
+  // expressions read).
+  var numericStringValuesFixed = normalized.numericStringValuesFixed;
   _forEachLayerList(doc, assets, (layers) {
     for (final l in layers) {
       numericStringValuesFixed += _coerceNumericStrings(l);
@@ -477,6 +601,12 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
       }
     }
   });
+  // A glyph's shapes are parsed like a shape layer's.
+  for (final char in (doc['chars'] as List?) ?? const []) {
+    if (char is! Map || char['data'] is! Map) continue;
+    final shapes = (char['data'] as Map)['shapes'];
+    if (shapes is List) pruneShapeContent(shapes);
+  }
 
   var parentCyclesBroken = 0;
   _forEachLayerList(doc, assets, (layers) {
@@ -511,20 +641,6 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     }
   }
 
-  final emptyKeyframes = <String>[];
-  _forEachLayerList(doc, assets, (layers) {
-    for (final l in layers) {
-      if (l is Map) {
-        _scanEmptyKeyframes(
-          l,
-          '',
-          'ty=${l['ty']} nm=${l['nm']}',
-          emptyKeyframes,
-        );
-      }
-    }
-  });
-
   final compositionSettingsProblems = <String>[
     if (doc['fr'] is! num || (doc['fr'] as num) <= 0)
       'fr: frame rate is ${doc['fr'] ?? 'missing'}, must be above 0',
@@ -546,7 +662,7 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     malformedShapeContentRemoved: malformedShapeContentRemoved,
     invalidStrokeCapsOrJoinsFixed: invalidStrokeCapsOrJoinsFixed,
     keyframesWithoutEndValueFixed: keyframesWithoutEndValueFixed,
-    propertiesWithEmptyKeyframes: emptyKeyframes,
+    propertiesWithEmptyKeyframes: normalized.propertiesWithEmptyKeyframes,
     shapeContentFieldsPatched: shapeContentFieldsPatched,
     shapePathsRepaired: shapePathsRepaired,
     gradientColorCountsFixed: gradientColorCountsFixed,
@@ -558,6 +674,13 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     compositionSettingsProblems: compositionSettingsProblems,
     tooSmallMovesSnapped: tooSmallMovesSnapped,
     zeroRadiusPolygonsFixed: zeroRadiusPolygonsFixed,
+    mistypedValuesFixed: normalized.mistypedValuesFixed,
+    malformedEntriesRemoved: normalized.malformedEntriesRemoved,
+    keyframesWithoutStartValueFixed: normalized.keyframesWithoutStartValueFixed,
+    componentCountsFixed: normalized.componentCountsFixed,
+    keysReordered: normalized.keysReordered,
+    glyphShapesGrouped: normalized.glyphShapesGrouped,
+    lottieWebLayersRestored: lottieWebLayersRestored,
   );
 }
 
@@ -595,6 +718,13 @@ SanitizeResult repairDegeneratePathsAgain(
     compositionSettingsProblems: result.compositionSettingsProblems,
     tooSmallMovesSnapped: result.tooSmallMovesSnapped + snapped,
     zeroRadiusPolygonsFixed: result.zeroRadiusPolygonsFixed + polygons,
+    mistypedValuesFixed: result.mistypedValuesFixed,
+    malformedEntriesRemoved: result.malformedEntriesRemoved,
+    keyframesWithoutStartValueFixed: result.keyframesWithoutStartValueFixed,
+    componentCountsFixed: result.componentCountsFixed,
+    keysReordered: result.keysReordered,
+    glyphShapesGrouped: result.glyphShapesGrouped,
+    lottieWebLayersRestored: result.lottieWebLayersRestored,
   );
 }
 
@@ -1037,16 +1167,25 @@ _Repair _repairPathProperty(dynamic property, Set<String> slotIds) {
 }
 
 /// Pads one path's `i`/`o` tangent lists with `[0, 0]` up to the length of
-/// its `v` vertex list. [_Repair.unusable] when `v` isn't a list.
+/// its `v` vertex list, and makes a tangent that isn't a point `[0, 0]`.
+/// [_Repair.unusable] when `v` isn't a list of points.
 _Repair _repairPathData(Map data) {
   final vertices = data['v'];
-  if (vertices is! List) return _Repair.unusable;
+  if (vertices is! List || vertices.any((v) => _point(v) == null)) {
+    return _Repair.unusable;
+  }
   var repaired = false;
   for (final key in const ['i', 'o']) {
     final tangents = data[key];
-    if (tangents is List && tangents.length >= vertices.length) continue;
+    if (tangents is List &&
+        tangents.length >= vertices.length &&
+        tangents.every((t) => _point(t) != null)) {
+      continue;
+    }
     data[key] = [
-      if (tangents is List) ...tangents,
+      if (tangents is List)
+        for (final tangent in tangents)
+          _point(tangent) != null ? tangent : <num>[0, 0],
       for (
         var i = tangents is List ? tangents.length : 0;
         i < vertices.length;
@@ -1061,34 +1200,48 @@ _Repair _repairPathData(Map data) {
 
 /// Lowers a `gf`/`gs` item's color-stop count (`g.p`) to what its shortest
 /// color list holds, when it asks for more — or for none. Each stop takes
-/// four numbers (position, red, green, blue) at the start of the list.
-/// [_Repair.unusable] when a list can't hold even one stop. See
-/// [SanitizeResult.gradientColorCountsFixed].
+/// four numbers (position, red, green, blue) at the start of the list; the
+/// opacity stops after them take two each (position, opacity), so a list
+/// ending in half of one loses that number. [_Repair.unusable] when a list
+/// can't hold even one stop. See [SanitizeResult.gradientColorCountsFixed].
 _Repair _fixGradientColorCount(Map item) {
   final g = item['g'] as Map;
   final property = g['k'];
   if (property is! Map) return _Repair.untouched;
   final k = property['k'];
   if (k is! List) return _Repair.untouched;
-  final lengths = <int>[
+  // Each color list, with how to put a shortened one in its place.
+  final lists = <(List<dynamic>, void Function(List<dynamic>))>[
     if (k.isNotEmpty && k.every((e) => e is num))
-      k.length
+      (k, (list) => property['k'] = list)
     else
       for (final keyframe in k)
         if (keyframe is Map)
-          for (final value in [keyframe['s'], keyframe['e']])
-            if (value is List) value.length,
+          for (final key in const ['s', 'e'])
+            if (keyframe[key] is List)
+              (keyframe[key] as List, (list) => keyframe[key] = list),
   ];
-  if (lengths.isEmpty) return _Repair.untouched;
-  final maxStops = lengths.reduce(min) ~/ 4;
+  if (lists.isEmpty) return _Repair.untouched;
+  final maxStops = lists.map((entry) => entry.$1.length).reduce(min) ~/ 4;
   if (maxStops < 1) return _Repair.unusable;
+  var repaired = false;
   final p = g['p'];
   // No `p` (or -1): `lottie` counts the stops from each list itself.
-  if (p is! num || p == -1 || (p >= 1 && p <= maxStops)) {
-    return _Repair.untouched;
+  if (p is num && p != -1 && (p < 1 || p > maxStops)) {
+    g['p'] = maxStops;
+    repaired = true;
   }
-  g['p'] = maxStops;
-  return _Repair.repaired;
+  final stops = g['p'];
+  for (final (list, replace) in lists) {
+    final colorStops = stops is num && stops != -1
+        ? stops.toInt()
+        : list.length ~/ 4;
+    if ((list.length - colorStops * 4).isOdd) {
+      replace(list.sublist(0, list.length - 1));
+      repaired = true;
+    }
+  }
+  return repaired ? _Repair.repaired : _Repair.untouched;
 }
 
 /// Turns numbers written as strings back into numbers in every animatable
@@ -1256,36 +1409,6 @@ bool _clearInvalidCapOrJoin(Map item) {
     fixed = true;
   }
   return fixed;
-}
-
-/// Recursively finds every animatable-value-shaped object under [node] —
-/// `{"a":.., "k":..}` or a gradient's `{"p":.., "k":..}` — whose `k` is
-/// missing or an empty list, and records `"<layerDescriptor>: <path>"` into
-/// [found]. [path] accumulates as a dotted/bracketed property path relative
-/// to the layer root (e.g. `ks.r`, `shapes[0].it[1].o`).
-void _scanEmptyKeyframes(
-  dynamic node,
-  String path,
-  String layerDescriptor,
-  List<String> found,
-) {
-  if (node is Map) {
-    if ((node.containsKey('a') || node.containsKey('p')) &&
-        node.containsKey('k')) {
-      final k = node['k'];
-      if (k == null || (k is List && k.isEmpty)) {
-        found.add('$layerDescriptor: $path');
-      }
-    }
-    for (final entry in node.entries) {
-      final childPath = path.isEmpty ? '${entry.key}' : '$path.${entry.key}';
-      _scanEmptyKeyframes(entry.value, childPath, layerDescriptor, found);
-    }
-  } else if (node is List) {
-    for (var i = 0; i < node.length; i++) {
-      _scanEmptyKeyframes(node[i], '$path[$i]', layerDescriptor, found);
-    }
-  }
 }
 
 /// Recursively finds every keyframe list under [node] (a `k` list whose

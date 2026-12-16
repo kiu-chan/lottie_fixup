@@ -43,7 +43,9 @@ class FixResult {
       timeRemapGaps.changed;
 }
 
-/// Runs every fix on [doc] in place: strips crashing/dead layers and prunes
+/// Runs every fix on [doc] in place: restores the paths of a file saved
+/// after lottie-web played it, makes every value `lottie` reads one of the
+/// type, size and key order it reads, strips crashing/dead layers and prunes
 /// assets left unreferenced by that, bakes any `loopOut`/`loopIn` expression
 /// into real keyframes, then bakes any remaining supported expression on a
 /// never-keyframed or already-keyframed property, bakes auto-orient into

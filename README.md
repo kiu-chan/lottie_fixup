@@ -2,7 +2,9 @@
 
 Fixes Lottie/Bodymovin exports that crash, hang, freeze or misrender in the
 [`lottie`](https://pub.dev/packages/lottie) Flutter package: malformed
-layers/assets/masks/shape content/paths/gradients/keyframes, parent and
+layers/assets/masks/shape content/paths/gradients/keyframes, values of a
+type, size or key order `lottie` can't read, files saved after lottie-web
+played them (LottieFiles downloads with a changed color palette), parent and
 precomp loops, expressions that `lottie` doesn't execute
 (`loopOut()`/`loopIn()`, `wiggle()`, `random()`, `time`-based motion,
 cross-layer links), auto-orient it only approximates, layer effects it
@@ -17,7 +19,7 @@ ignores, and layers that blink out once per time-remapped loop.
   - **Removed**, as the one broken piece: audio layers (`"ty": 6`, which
     ship without the transform block `lottie` expects — `Null check
     operator used on a null value`), a precomp layer (`"ty": 0`) whose
-    `refId` doesn't resolve to any asset, a text layer (`"ty": 5`) without
+    `refId` doesn't resolve to a precomp, a text layer (`"ty": 5`) without
     document data (or whose document data has no keyframes), an asset with
     no usable `id`, a malformed `masksProperties` entry, and a shape item
     missing a field `lottie` has no fallback for — a rectangle's or
@@ -46,10 +48,39 @@ ignores, and layers that blink out once per time-remapped loop.
     (`lottie` walks the chain forever — the app hangs until it runs out of
     memory) loses the link closing the loop, and a precomp layer leading
     back into a precomp that contains it (a stack overflow) is removed.
-  - **Reported**, with no safe default: an animatable value with no actual
-    keyframes (`SanitizeResult.propertiesWithEmptyKeyframes`), and a
-    missing or non-positive frame rate or size
-    (`SanitizeResult.compositionSettingsProblems`).
+  - **Read the way `lottie` reads them**: `lottie`'s JSON reader throws on
+    any value that isn't the type it reads, so each becomes one it can
+    read, or goes so `lottie` uses its default — `null` (a JSON writer's
+    NaN), a `0`/`1` where a flag goes (`"hd": 1`) or a boolean where a
+    number goes (`"h": true`), a fraction where a whole number goes (text
+    tracking `"tr": 12.5` is rounded, a layer index renumbered along with
+    its children's parent links), a layer type, matte or blend mode below
+    0, and an entry that isn't an object in a list of layers, markers,
+    fonts, glyphs, dashes or keyframes. A color with 2 or 5 numbers, a
+    scale with 1 and other values of a size `lottie` can't read are padded
+    or cut to one it can. A keyframe with no value takes the one the
+    previous keyframe ends on, or goes; an animated value with no keyframes
+    or value at all goes, so `lottie` uses its default
+    (`SanitizeResult.propertiesWithEmptyKeyframes` lists them). A glyph
+    shape outside a group is put in one, and a gradient's opacity stops
+    ending in half a stop lose the half.
+  - **Reported**, with no safe default: a missing or non-positive frame
+    rate or size (`SanitizeResult.compositionSettingsProblems`).
+- **Draws a file whose keys were reordered** — `lottie` reads some keys
+  only after others: it skips everything before a shape's `ty`, reads a
+  gradient's colors with the stop count before them, and a blur or drop
+  shadow with its type and names first. A file whose keys were sorted —
+  stored in a PostgreSQL `jsonb` column, written with `sort_keys` — loads
+  but draws nothing. Those keys are put back first. The slots a property
+  takes its value from alone go first too, which `lottie` otherwise reads
+  too late.
+- **Restores files saved after lottie-web played them** — lottie-web
+  makes every path's tangents absolute in the animation it plays, and a
+  page saving that object again saves them so: LottieFiles does when you
+  download an animation after changing its color palette (lottie-flutter
+  issue #359). lottie-web plays it fine; `lottie` draws each curve wrong,
+  shapes ballooning into blobs. Every layer lottie-web marked completed
+  gets relative tangents back.
 - **Stops mid-playback `Missing values for keyframe.` crashes** — an
   animated property left with a keyframe that has no end value and nothing
   to borrow one from (its next keyframe has no value either) throws the
@@ -253,9 +284,6 @@ dart run lottie_fixup fix --no-keyframed-properties assets/animations/*.json
 - A frame rate (`fr`) missing or not above `0`, or a width/height (`w`/`h`)
   missing or below `1`, is reported
   (`SanitizeResult.compositionSettingsProblems`) rather than guessed at.
-- An animatable-value-shaped object with a missing/empty `k` is flagged
-  (`SanitizeResult.propertiesWithEmptyKeyframes`) rather than fixed — see
-  Features above.
 - Auto-orient on a 3D layer (`"ddd": 1`), which After Effects orients in 3D,
   or on a layer whose position/rotation still has an expression this package
   couldn't bake, is reported (`FixResult.autoOrient.skippedLayers`) rather

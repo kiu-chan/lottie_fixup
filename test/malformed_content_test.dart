@@ -906,8 +906,14 @@ void main() {
         },
       };
 
-      expect(sanitizeCrashingLayers(doc).changed, isFalse);
-      expect(doc['layers'], hasLength(2));
+      final layers = jsonEncode(doc['layers']);
+      final result = sanitizeCrashingLayers(doc);
+
+      // Only moved first, so lottie knows them in its first parse.
+      expect(result.keysReordered, 1);
+      expect(doc.keys.first, 'slots');
+      expect(jsonEncode(doc['layers']), layers);
+      _load(doc);
     });
 
     test('leaves strings that are not numbers', () {

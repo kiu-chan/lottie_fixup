@@ -11,10 +11,12 @@ Usage:
 
   diagnose  only reports issues, does not modify the file.
   fix       fixes in place: removes/repairs crashing layers, assets, masks,
-            shape content, and keyframes, bakes loopOut()/loopIn() and other
-            expressions, bakes auto-orient into plain rotation keyframes,
-            removes layer effects lottie ignores, and extends layers that
-            blink out once per time-remapped loop.
+            shape content, keyframes, and values of a type or in a key
+            order lottie can't read, restores paths saved by lottie-web,
+            bakes loopOut()/loopIn() and other expressions, bakes
+            auto-orient into plain rotation keyframes, removes layer effects
+            lottie ignores, and extends layers that blink out once per
+            time-remapped loop.
 
 Flags (each opts out of one approximation/judgment call in expression
 baking; see BakeOptions in the library docs for details on each):
@@ -145,6 +147,9 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
     for (final line in _sanitizeRepairs(report.sanitize)) {
       print('  - $line that may crash');
     }
+    for (final line in _sanitizeRenderRepairs(report.sanitize)) {
+      print('  - $line that lottie draws wrong');
+    }
     if (report.loopExpressionsToBake > 0) {
       print(
         '  - ${report.loopExpressionsToBake} unbaked loopOut()/loopIn() expression(s)',
@@ -185,11 +190,6 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
     }
     for (final warning in report.sanitize.layersMissingTransform) {
       print('  ! layer missing "ks" (transform), may still crash: $warning');
-    }
-    for (final warning in report.sanitize.propertiesWithEmptyKeyframes) {
-      print(
-        '  ! animatable value with no keyframes, may still crash: $warning',
-      );
     }
     for (final problem in report.sanitize.compositionSettingsProblems) {
       print('  ! composition setting lottie cannot play: $problem');
@@ -267,7 +267,10 @@ void _runFix(List<String> paths, BakeOptions options) {
           'keyframe(s) missing an end value',
         );
       }
-      for (final line in _sanitizeRepairs(result.sanitize)) {
+      for (final line in [
+        ..._sanitizeRepairs(result.sanitize),
+        ..._sanitizeRenderRepairs(result.sanitize),
+      ]) {
         parts.add('fixed $line');
       }
       if (result.bake.propertiesBaked > 0) {
@@ -315,11 +318,6 @@ void _runFix(List<String> paths, BakeOptions options) {
     for (final warning in result.sanitize.layersMissingTransform) {
       print('  ! layer missing "ks" (transform), may still crash: $warning');
     }
-    for (final warning in result.sanitize.propertiesWithEmptyKeyframes) {
-      print(
-        '  ! animatable value with no keyframes, may still crash: $warning',
-      );
-    }
     for (final problem in result.sanitize.compositionSettingsProblems) {
       print('  ! composition setting lottie cannot play: $problem');
     }
@@ -352,6 +350,33 @@ List<String> _sanitizeRepairs(SanitizeResult sanitize) => [
   if (sanitize.zeroRadiusPolygonsFixed > 0)
     '${sanitize.zeroRadiusPolygonsFixed} rounded polygon(s) with a zero '
         'radius',
+  if (sanitize.mistypedValuesFixed > 0)
+    '${sanitize.mistypedValuesFixed} value(s) of a type lottie can\'t read',
+  if (sanitize.malformedEntriesRemoved > 0)
+    '${sanitize.malformedEntriesRemoved} malformed list entrie(s)',
+  if (sanitize.keyframesWithoutStartValueFixed > 0)
+    '${sanitize.keyframesWithoutStartValueFixed} keyframe(s) without a '
+        'value',
+  if (sanitize.propertiesWithEmptyKeyframes.isNotEmpty)
+    '${sanitize.propertiesWithEmptyKeyframes.length} animated value(s) '
+        'with no keyframes',
+  if (sanitize.componentCountsFixed > 0)
+    '${sanitize.componentCountsFixed} value(s) with the wrong number of '
+        'components',
+  if (sanitize.glyphShapesGrouped > 0)
+    '${sanitize.glyphShapesGrouped} glyph shape(s) outside a group',
+];
+
+/// One phrase per kind of repair [sanitize] made (or would make) to a file
+/// `lottie` loads but draws wrong, the same wording for `diagnose` and
+/// `fix`.
+List<String> _sanitizeRenderRepairs(SanitizeResult sanitize) => [
+  if (sanitize.keysReordered > 0)
+    '${sanitize.keysReordered} object(s) with keys in an order lottie '
+        'misreads',
+  if (sanitize.lottieWebLayersRestored > 0)
+    '${sanitize.lottieWebLayersRestored} layer(s) whose paths lottie-web '
+        'saved changed',
 ];
 
 /// "3 layer effect(s) (Slider Control, Tint)", or "1 empty layer effect

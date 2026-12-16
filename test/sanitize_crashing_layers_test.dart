@@ -203,19 +203,24 @@ void main() {
     });
 
     test('removes an asset entry with no usable id, keeps a numeric one', () {
-      final doc = {
-        'layers': <dynamic>[],
-        'assets': [
-          {'layers': <dynamic>[]}, // no id at all
-          {'id': 42, 'layers': <dynamic>[]}, // numeric: lottie coerces fine
+      final doc = <String, dynamic>{
+        'layers': <dynamic>[
+          // lottie reads both a numeric refId and id as strings, so they
+          // match: this layer has a precomp.
+          <String, dynamic>{'ty': 0, 'refId': 42, 'ks': <String, dynamic>{}},
+        ],
+        'assets': <dynamic>[
+          <String, dynamic>{'layers': <dynamic>[]}, // no id at all
+          <String, dynamic>{'id': 42, 'layers': <dynamic>[]},
         ],
       };
 
       final result = sanitizeCrashingLayers(doc);
 
       expect(result.assetsMissingIdRemoved, 1);
-      expect((doc['assets'] as List).length, 1);
-      expect((doc['assets'] as List).single, containsPair('id', 42));
+      expect(result.precompLayersWithBadRefRemoved, 0);
+      expect((doc['assets'] as List).single, containsPair('id', '42'));
+      expect((doc['layers'] as List).single, containsPair('refId', '42'));
     });
 
     test('removes a masksProperties entry missing mode/pt/o', () {
@@ -338,28 +343,29 @@ void main() {
       },
     );
 
-    test(
-      'flags (without touching) an animatable value with empty keyframes',
-      () {
-        final doc = {
-          'layers': [
-            {
-              'ty': 4,
-              'nm': 'broken opacity',
-              'ks': {
-                'o': {'a': 1, 'k': <dynamic>[]}, // animated, no keyframes
-              },
+    test('removes an animatable value with empty keyframes, and lists it', () {
+      final doc = {
+        'layers': [
+          {
+            'ty': 4,
+            'nm': 'broken opacity',
+            'ks': {
+              'o': {'a': 1, 'k': <dynamic>[]}, // animated, no keyframes
+              'r': {'a': 0, 'k': 0},
             },
-          ],
-          'assets': <dynamic>[],
-        };
+          },
+        ],
+        'assets': <dynamic>[],
+      };
 
-        final result = sanitizeCrashingLayers(doc);
+      final result = sanitizeCrashingLayers(doc);
 
-        expect(result.changed, isFalse); // diagnostic only
-        expect(result.propertiesWithEmptyKeyframes, hasLength(1));
-        expect(result.propertiesWithEmptyKeyframes.single, contains('ks.o'));
-      },
-    );
+      expect(result.changed, isTrue);
+      expect(result.propertiesWithEmptyKeyframes, [
+        'ty=4 nm=broken opacity: ks.o',
+      ]);
+      final ks = ((doc['layers'] as List).single as Map)['ks'] as Map;
+      expect(ks.keys, ['r']); // lottie's default opacity: 100%
+    });
   });
 }
