@@ -163,8 +163,64 @@
   lottie-web marked `"completed": true`, and in a document it marked
   `"__complete": true` each glyph, gets relative tangents back, and the
   marks and the precomp copies lottie-web added are removed.
+- **Draws track mattes the way After Effects does**, in the new
+  `fixTrackMattes`, which `fix` runs after the expression passes; its
+  result is `FixResult.mattes`, and `diagnose` reports it in
+  `Diagnosis.mattes`:
+  - New `mattesRelinked`: After Effects 2023 and later let any layer be a
+    track matte, named on the matted layer by its index (`tp`). `lottie`
+    only looks right above the matted layer, so it matted it with whatever
+    layer sat there and drew the real matte layer as a layer of its own
+    (lottie-flutter issue #418). A copy of the named layer is put right
+    above the matted one. A layer naming a layer that doesn't exist loses
+    its matte, as in lottie-web.
+  - New `lumaMattesConverted`: `lottie` can't draw a luma matte (`tt` 3 or
+    4): it drew the matted layer whole and the matte layer over it. A luma
+    matte whose brightness is its alpha becomes an alpha matte: one of
+    white and black, any black below any white (the black made
+    transparent), a precomp of white layers, a null layer, or a single gray
+    fill or gradient (the gray made its opacity). Any other is left as it
+    is and counted in `lumaMattesLeft`, which `diagnose` reports.
+  - New `matteLayersHidden`: a matte layer (`td`) no layer uses, which
+    lottie-web never draws, is hidden.
+- **Draws colors, drop shadows and text `lottie` misread**, in
+  `sanitizeCrashingLayers`:
+  - New `outOfRangeColorsFixed`: `lottie` read a fill's or stroke's color
+    with a channel above 1 as 0 to 255, so a 0 to 1 color After Effects
+    let run over (`[1.2, 0.5, 0.1]`, or `1.0000001` from a script) came
+    out near black, and it wrapped a negative channel, or a gradient's or
+    text's channel above 1, around. Each is clamped into range, as
+    lottie-web does. A color of whole numbers, which `lottie` reads as 0 to
+    255, is left as it is.
+  - New `dropShadowNamesFixed`: After Effects exports a Drop Shadow's
+    value names in its own language, and `lottie` finds the values by
+    their English names only, so an export from a German or French After
+    Effects drew no shadow. They're named by position, which is how
+    lottie-web reads them.
+  - New `missingFontsDeclared`: a text layer whose font the file doesn't
+    declare in `fonts.list` drew nothing, where lottie-web falls back to
+    the first declared font. The missing font is declared as a copy of
+    that font; in a file that declares none, with its own name as its
+    family, which Flutter draws in the app's font of that name or its
+    default one.
+- **Bakes more expressions**: effect controls
+  (`effect('Slider Control')('Slider')`, picked by name, match name or
+  index, with `.param()` too, on the layer itself or on
+  `thisComp.layer(...)`), `index`, `inPoint`/`outPoint`,
+  `thisComp.width`/`height`/`duration`/`frameDuration`/`numLayers`,
+  `length()`, `normalize()`, `degreesToRadians()`, `radiansToDegrees()`
+  and `Math.random()`, baked like `random()`. An expression that is only
+  an effect control, on a property of the same size, gets the control's
+  keyframes and easing as they are; a control with an expression of its
+  own is baked first. `thisComp.duration` is known in the root composition
+  only, and a precomp's `thisComp.width`/`height` when every layer placing
+  it places it at the same size. A one-dimensional property an expression
+  reads (a rotation, an opacity, a slider) is now a number, as in After
+  Effects, so comparing it (`> 90`) bakes; it used to be reported
+  unsupported.
 - All new `SanitizeResult` fields have defaults, so existing constructor
-  calls keep compiling. The CLI reports each of them.
+  calls keep compiling, as do `FixResult` and `Diagnosis` without `mattes`.
+  The CLI reports each of them.
 - `closeTimeRemapGaps` reads a time remap's last value in legacy keyframes,
   where it's only the previous keyframe's `e`.
 

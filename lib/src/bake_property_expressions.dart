@@ -5,11 +5,15 @@
 /// `time * 180`), cross-layer links
 /// (`thisComp.layer('Name').transform.position[.valueAtTime(t)]`) and their
 /// same-layer equivalent (`thisLayer.transform.position`, or bare
-/// `transform.position`), the `Math.*` namespace,
+/// `transform.position`), effect controls (`effect('Slider Control')
+/// ('Slider')`, on this layer or another), the layer's `index`/`inPoint`/
+/// `outPoint`, `thisComp.width`/`height`/`duration`/`frameDuration`/
+/// `numLayers`, the `Math.*` namespace,
 /// `linear()`/`ease()`/`easeIn()`/`easeOut()`/`clamp()`,
-/// `add()`/`sub()`/`mul()`/`div()`, `if`/`else`, and the `random()`/
-/// `wiggle()` builtins — written plainly or the way Bodymovin rewrites them
-/// on export (`$bm_mul(time, 180)`).
+/// `add()`/`sub()`/`mul()`/`div()`, `length()`/`normalize()`/
+/// `degreesToRadians()`/`radiansToDegrees()`, `if`/`else`, and the
+/// `random()`/`Math.random()`/`wiggle()` builtins — written plainly or the
+/// way Bodymovin rewrites them on export (`$bm_mul(time, 180)`).
 ///
 /// This runs on both never-keyframed properties (`"a": 0`, value stored
 /// directly in `k`) and already-keyframed ones (`"a": 1`): for the latter,
@@ -33,15 +37,18 @@
 /// (`thisComp.layer('Name').transform.<prop>`/`thisLayer.transform.<prop>`,
 /// nothing else, on a never-keyframed target) is copied exactly — the
 /// referenced property's own keyframes and easing, verbatim — since nothing
-/// needs sampling for that case. Combined into a larger expression (e.g.
-/// added to a constant), or pointing at a position with separated
-/// dimensions, it's instead sampled like any other expression.
+/// needs sampling for that case; so is an effect control that is the whole
+/// expression, on a property with as many dimensions as it has. Combined
+/// into a larger expression (e.g. added to a constant), or pointing at a
+/// position with separated dimensions, it's instead sampled like any other
+/// expression.
 ///
-/// A reference to a property that itself still has a pending expression is
-/// baked in dependency order — the referenced property is baked first,
-/// recursively, regardless of which order layers/properties happen to
-/// appear in the document — so it's always the referenced property's final
-/// value being copied/sampled, never a stale pre-expression one. A genuine
+/// A reference to a property (or an effect control) that itself still has
+/// a pending expression is baked in dependency order — the referenced
+/// property is baked first, recursively, regardless of which order
+/// layers/properties happen to appear in the document — so it's always the
+/// referenced property's final value being copied/sampled, never a stale
+/// pre-expression one. A genuine
 /// reference cycle (already undefined behavior in After Effects itself)
 /// bakes against the cycle-closing property's current state rather than
 /// recursing forever.
@@ -54,9 +61,9 @@
 /// supported — After Effects doesn't support it either.
 ///
 /// Not supported (left untouched, reported via
-/// [PropertyBakeResult.skippedExpressions]): references into a nested comp
-/// or to `effect(...)`, any expression using syntax this evaluator doesn't
-/// understand, and any non-`wiggle()` expression on a shape path.
+/// [PropertyBakeResult.skippedExpressions]): references into a nested comp,
+/// any expression using syntax this evaluator doesn't understand, and any
+/// non-`wiggle()` expression on a shape path.
 ///
 /// Baking `random()`/`wiggle()`, an expression on an already-keyframed
 /// property, `wiggle()` on a shape path, and `ease()`/`easeIn()`/
@@ -117,13 +124,14 @@ PropertyBakeResult bakePropertyExpressions(
   final visiting = <Map<String, dynamic>>{};
   final attempted = <Map<String, dynamic>>{};
 
-  void walkLayers(List<dynamic> rawLayers) {
+  void walkLayers(List<dynamic> rawLayers, _Comp comp) {
     final layers = rawLayers.whereType<Map<String, dynamic>>().toList();
     for (final layer in layers) {
       _walkNode(
         layer,
         layer,
         layers,
+        comp,
         fr,
         start,
         end,
@@ -140,10 +148,20 @@ PropertyBakeResult bakePropertyExpressions(
     }
   }
 
-  walkLayers((doc['layers'] as List?) ?? const []);
+  walkLayers((doc['layers'] as List?) ?? const [], (
+    width: doc['w'] as num?,
+    height: doc['h'] as num?,
+    duration: end / fr,
+  ));
+  final sizes = _precompSizes(doc);
   for (final asset in (doc['assets'] as List? ?? const [])) {
     if (asset is Map && asset['layers'] is List) {
-      walkLayers(asset['layers'] as List);
+      final size = sizes[asset['id']];
+      walkLayers(asset['layers'] as List, (
+        width: size?.$1,
+        height: size?.$2,
+        duration: null,
+      ));
     }
   }
 
@@ -157,6 +175,7 @@ void _walkNode(
   dynamic node,
   Map<String, dynamic> layer,
   List<Map<String, dynamic>> layers,
+  _Comp comp,
   num fr,
   num start,
   num end,
@@ -172,6 +191,7 @@ void _walkNode(
         node,
         layer,
         layers,
+        comp,
         fr,
         start,
         end,
@@ -187,6 +207,7 @@ void _walkNode(
         value,
         layer,
         layers,
+        comp,
         fr,
         start,
         end,
@@ -203,6 +224,7 @@ void _walkNode(
         value,
         layer,
         layers,
+        comp,
         fr,
         start,
         end,
@@ -231,6 +253,7 @@ void _bakeWithDeps(
   Map<String, dynamic> node,
   Map<String, dynamic> layer,
   List<Map<String, dynamic>> layers,
+  _Comp comp,
   num fr,
   num start,
   num end,
@@ -247,14 +270,18 @@ void _bakeWithDeps(
 
   final expr = node['x'] as String;
   try {
-    for (final ref in _findLayerRefs(parseProgram(expr))) {
-      final selector = ref.$1;
-      final key = ref.$2;
-      final targetLayer = selector == null
-          ? layer
-          : findLayer(layers, selector);
-      if (targetLayer == null) continue;
-      final targetProp = (targetLayer['ks'] as Map?)?[key];
+    final program = parseProgram(expr);
+    final targets = <(Map<String, dynamic>, Object?)>[
+      for (final (selector, key) in _findLayerRefs(program))
+        if (selector == null ? layer : findLayer(layers, selector)
+            case final targetLayer?)
+          (targetLayer, (targetLayer['ks'] as Map?)?[key]),
+      for (final ref in _findEffectRefs(program))
+        if (ref.layer == null ? layer : findLayer(layers, ref.layer)
+            case final targetLayer?)
+          (targetLayer, _effectValue(targetLayer, ref.path)),
+    ];
+    for (final (targetLayer, targetProp) in targets) {
       if (targetProp is Map<String, dynamic> &&
           targetProp['x'] is String &&
           !attempted.contains(targetProp)) {
@@ -262,6 +289,7 @@ void _bakeWithDeps(
           targetProp,
           targetLayer,
           layers,
+          comp,
           fr,
           start,
           end,
@@ -279,7 +307,7 @@ void _bakeWithDeps(
   }
 
   visiting.remove(node);
-  final ok = _tryBake(node, expr, layer, layers, fr, start, end, options);
+  final ok = _tryBake(node, expr, layer, layers, comp, fr, start, end, options);
   attempted.add(node);
   report(ok);
   if (!ok) skipped.add(expr);
@@ -330,6 +358,7 @@ bool _tryBake(
   String expr,
   Map<String, dynamic> layer,
   List<Map<String, dynamic>> layers,
+  _Comp comp,
   num fr,
   num start,
   num end,
@@ -342,7 +371,18 @@ bool _tryBake(
     }
     return _tryBakeShapePath(node, k, expr, layer, fr, start, end);
   }
-  return _tryBakeNumeric(node, k, expr, layer, layers, fr, start, end, options);
+  return _tryBakeNumeric(
+    node,
+    k,
+    expr,
+    layer,
+    layers,
+    comp,
+    fr,
+    start,
+    end,
+    options,
+  );
 }
 
 bool _tryBakeNumeric(
@@ -351,6 +391,7 @@ bool _tryBakeNumeric(
   String expr,
   Map<String, dynamic> layer,
   List<Map<String, dynamic>> layers,
+  _Comp comp,
   num fr,
   num start,
   num end,
@@ -405,6 +446,25 @@ bool _tryBakeNumeric(
         return true;
       }
     }
+    // A bare effect control, of the same size as the property: its own
+    // keyframes, easing included, copied as they are.
+    final effectRef = _bareEffectRef(program);
+    if (effectRef != null) {
+      final source = effectRef.layer == null
+          ? layer
+          : findLayer(layers, effectRef.layer);
+      final value = source == null
+          ? null
+          : _effectValue(source, effectRef.path);
+      if (value != null &&
+          value['x'] is! String &&
+          _dimensions(value['k']) == (k is List ? k.length : 1)) {
+        node['a'] = value['a'] ?? 0;
+        node['k'] = _deepClone(value['k']);
+        node.remove('x');
+        return true;
+      }
+    }
   }
 
   final int targetDims;
@@ -437,6 +497,9 @@ bool _tryBakeNumeric(
     targetDims: targetDims,
     baseValue: initialBaseValue,
     seed: _stableSeed(seedKey),
+    compWidth: comp.width,
+    compHeight: comp.height,
+    compDuration: comp.duration,
   );
   final isHold = _programCallsFunction(program, 'random');
 
@@ -635,7 +698,16 @@ bool _programCallsFunction(List<StmtNode> program, String name) {
     if (found) return;
     switch (node) {
       case CallNode c:
-        if (c.callee is IdentNode && (c.callee as IdentNode).name == name) {
+        final callee = c.callee;
+        if (callee is IdentNode && callee.name == name) {
+          found = true;
+          return;
+        }
+        // `Math.random()`, which bakes the way `random()` does.
+        if (callee is MemberNode &&
+            callee.name == name &&
+            callee.target is IdentNode &&
+            (callee.target as IdentNode).name == 'Math') {
           found = true;
           return;
         }
@@ -855,4 +927,185 @@ dynamic _deepClone(dynamic value) {
     return [for (final v in value) _deepClone(v)];
   }
   return value;
+}
+
+/// What an expression can read of the composition its layer is in — see
+/// [EvalContext.compWidth]/[EvalContext.compDuration].
+typedef _Comp = ({num? width, num? height, num? duration});
+
+/// The size each precomp is placed at (its precomp layers' `w`/`h`, what
+/// lottie-web gives as its `thisComp.width`/`height`), for the precomps
+/// placed at one size only.
+Map<String, (num, num)> _precompSizes(Map<String, dynamic> doc) {
+  final sizes = <String, (num, num)?>{};
+  void scan(dynamic layers) {
+    if (layers is! List) return;
+    for (final layer in layers) {
+      if (layer is! Map || layer['ty'] != 0) continue;
+      final id = layer['refId'];
+      if (id is! String) continue;
+      final (w, h) = (layer['w'], layer['h']);
+      final size = w is num && h is num ? (w, h) : null;
+      sizes[id] = sizes.containsKey(id) && sizes[id] != size ? null : size;
+    }
+  }
+
+  scan(doc['layers']);
+  for (final asset in (doc['assets'] as List? ?? const [])) {
+    if (asset is Map) scan(asset['layers']);
+  }
+  return {
+    for (final entry in sizes.entries)
+      if (entry.value case final size?) entry.key: size,
+  };
+}
+
+/// A reference to an effect control written with literal names:
+/// `effect('Slider Control')('Slider')`, on this layer ([layer] null) or on
+/// `thisComp.layer(<layer>)`, picking [path] one entry at a time.
+typedef _EffectPath = ({dynamic layer, List<dynamic> path});
+
+/// [node] as an [_EffectPath], or null when it isn't one.
+_EffectPath? _matchEffectRef(ExprNode node) {
+  if (node is! CallNode || node.args.length != 1) return null;
+  final selector = _literal(node.args.single);
+  if (selector == null) return null;
+  final callee = node.callee;
+  if (callee is IdentNode && callee.name == 'effect') {
+    return (layer: null, path: [selector]);
+  }
+  if (callee is MemberNode && callee.name == 'effect') {
+    final target = callee.target;
+    if (target is IdentNode && target.name == 'thisLayer') {
+      return (layer: null, path: [selector]);
+    }
+    final layer = _thisCompLayer(target);
+    return layer == null ? null : (layer: layer, path: [selector]);
+  }
+  final inner = _matchEffectRef(
+    callee is MemberNode && callee.name == 'param' ? callee.target : callee,
+  );
+  return inner == null
+      ? null
+      : (layer: inner.layer, path: [...inner.path, selector]);
+}
+
+/// The literal selector of `thisComp.layer(<selector>)`, or null.
+dynamic _thisCompLayer(ExprNode node) {
+  if (node is! CallNode || node.args.length != 1) return null;
+  final callee = node.callee;
+  if (callee is! MemberNode ||
+      callee.name != 'layer' ||
+      callee.target is! IdentNode ||
+      (callee.target as IdentNode).name != 'thisComp') {
+    return null;
+  }
+  return _literal(node.args.single);
+}
+
+/// A string or number literal's value, or null.
+dynamic _literal(ExprNode node) => switch (node) {
+  StrNode s => s.value,
+  NumNode n => n.value,
+  _ => null,
+};
+
+/// The effect control [program]'s value is, and nothing more (a trailing
+/// `.value` allowed), or null.
+_EffectPath? _bareEffectRef(List<StmtNode> program) {
+  var expr = _finalValueExpr(program);
+  if (expr is MemberNode && expr.name == 'value') expr = expr.target;
+  return expr == null ? null : _matchEffectRef(expr);
+}
+
+/// Every effect control [program] reads, for baking an expression on one
+/// of them first.
+List<_EffectPath> _findEffectRefs(List<StmtNode> program) {
+  final found = <_EffectPath>[];
+  void visit(ExprNode node) {
+    final ref = _matchEffectRef(node);
+    if (ref != null) {
+      found.add(ref);
+      return;
+    }
+    switch (node) {
+      case CallNode c:
+        visit(c.callee);
+        c.args.forEach(visit);
+      case BinaryNode b:
+        visit(b.left);
+        visit(b.right);
+      case CompareNode c:
+        visit(c.left);
+        visit(c.right);
+      case LogicalNode l:
+        visit(l.left);
+        visit(l.right);
+      case TernaryNode t:
+        visit(t.cond);
+        visit(t.thenExpr);
+        visit(t.elseExpr);
+      case UnaryNode u:
+        visit(u.operand);
+      case MemberNode m:
+        visit(m.target);
+      case IndexNode ix:
+        visit(ix.target);
+        visit(ix.index);
+      case ArrayNode arr:
+        arr.elements.forEach(visit);
+      case NumNode _ || StrNode _ || IdentNode _:
+        break;
+    }
+  }
+
+  void visitStmt(StmtNode stmt) {
+    switch (stmt) {
+      case VarDeclStmt v:
+        if (v.init != null) visit(v.init!);
+      case AssignStmt a:
+        visit(a.value);
+      case ExprStmt e:
+        visit(e.expr);
+      case IfStmt f:
+        visit(f.cond);
+        f.thenBranch.forEach(visitStmt);
+        (f.elseBranch ?? const []).forEach(visitStmt);
+      case GroupStmt g:
+        g.body.forEach(visitStmt);
+    }
+  }
+
+  program.forEach(visitStmt);
+  return found;
+}
+
+/// The animatable value of [layer]'s effect control at [path], or null.
+Map<String, dynamic>? _effectValue(
+  Map<String, dynamic> layer,
+  List<dynamic> path,
+) {
+  try {
+    dynamic current = layerEffects(layer);
+    for (final selector in path) {
+      if (current is! EffectRef) return null;
+      current = selectEffect(current, selector);
+    }
+    return current is PropertyRef ? current.prop : null;
+  } on ExpressionEvalError {
+    return null;
+  }
+}
+
+/// How many numbers a property's value `k` has: a static value's, or its
+/// first keyframe's. -1 when it isn't numbers.
+int _dimensions(dynamic k) {
+  if (k is num) return 1;
+  if (k is! List || k.isEmpty) return -1;
+  if (k.every((e) => e is num)) return k.length;
+  final first = k.first;
+  final s = first is Map ? first['s'] : null;
+  if (s is num) return 1;
+  if (s is List && s.isNotEmpty && s.every((e) => e is num)) return s.length;
+  return -1;
 }

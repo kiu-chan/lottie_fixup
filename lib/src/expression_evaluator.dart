@@ -3,10 +3,15 @@
 /// comparisons/booleans, `if`/`else`, local `var` bindings, `time`,
 /// `thisComp.layer('Name').transform.<prop>` cross-layer references and
 /// their same-layer equivalent (`thisLayer.transform.<prop>`, or bare
-/// `transform.<prop>`) — both plus `.valueAtTime(t)` — the `Math.*`
-/// namespace, `value` (the property's own pre-expression value), array
-/// literals, and the `random`/`wiggle`/`linear`/`ease`/`easeIn`/`easeOut`/
-/// `clamp`/`add`/`sub`/`mul`/`div`/`posterizeTime`/`seedRandom` builtins —
+/// `transform.<prop>`) — both plus `.valueAtTime(t)` — a layer's effect
+/// controls (`effect('Slider Control')('Slider')`, on this layer or
+/// another), the layer's `index`/`inPoint`/`outPoint`, the composition's
+/// `thisComp.width`/`height`/`duration`/`frameDuration`/`numLayers`, the
+/// `Math.*` namespace (`Math.random()` included), `value` (the property's
+/// own pre-expression value), array literals, and the `random`/`wiggle`/
+/// `linear`/`ease`/`easeIn`/`easeOut`/`clamp`/`add`/`sub`/`mul`/`div`/
+/// `length`/`normalize`/`degreesToRadians`/`radiansToDegrees`/
+/// `posterizeTime`/`seedRandom` builtins —
 /// plus what Bodymovin rewrites an expression into: its operator helpers
 /// (`$bm_sum`/`$bm_sub`/`$bm_mul`/`$bm_div`/`$bm_mod`/`$bm_neg`,
 /// `$bm_isInstanceOfArray`) and `$bm_transform` for a bare `position`/
@@ -520,6 +525,16 @@ class LayerRef {
   final Map<String, dynamic> layer;
 }
 
+/// An effect, or a group of effect values, resolved via `effect(...)`:
+/// calling it with a name, match name or 1-based index picks one of its
+/// values (`effect('Slider Control')('Slider')`), the way lottie-web does.
+class EffectRef {
+  EffectRef(this.entries);
+
+  /// The effect entries to pick from: a layer's `ef`, or an effect's own.
+  final List<dynamic> entries;
+}
+
 /// `<layerRef>.transform`, holding the layer's `ks` transform map so a
 /// following `.position`/`.rotation`/etc. can look up the right sub-property.
 class TransformRef {
@@ -558,7 +573,19 @@ class EvalContext {
     required this.targetDims,
     required this.baseValue,
     required int seed,
+    this.compWidth,
+    this.compHeight,
+    this.compDuration,
   }) : _rng = Random(seed);
+
+  /// The composition's width and height (`thisComp.width`/`height`), or
+  /// null when they aren't known — a precomp placed at more than one size.
+  final num? compWidth;
+  final num? compHeight;
+
+  /// The composition's duration in seconds (`thisComp.duration`), or null
+  /// when it isn't known — a precomp's.
+  final num? compDuration;
 
   /// The layers array containing the layer this expression lives on —
   /// the scope `thisComp.layer(name)` searches.
@@ -633,6 +660,34 @@ Map<String, dynamic>? findLayer(
     if (index >= 1 && index <= layers.length) return layers[index - 1];
   }
   return null;
+}
+
+/// Picks one of [effect]'s entries by name (`nm`), match name (`mn`) or
+/// 1-based index (`ix`), as lottie-web's `effect(...)` does: a group of
+/// values as another [EffectRef], a single value as the [PropertyRef] of
+/// its animatable value (`v`).
+dynamic selectEffect(EffectRef effect, dynamic selector) {
+  for (final entry in effect.entries) {
+    if (entry is! Map) continue;
+    if (entry['nm'] != selector &&
+        entry['mn'] != selector &&
+        !(selector is num && entry['ix'] == selector)) {
+      continue;
+    }
+    final values = entry['ef'];
+    if (values is List) return EffectRef(values);
+    final value = entry['v'];
+    if (value is Map<String, dynamic>) return PropertyRef(value);
+    throw ExpressionEvalError('effect "$selector" has no value');
+  }
+  throw ExpressionEvalError('effect "$selector" not found');
+}
+
+/// [layer]'s effects, for `effect(...)`.
+EffectRef layerEffects(Map<String, dynamic> layer) {
+  final effects = layer['ef'];
+  if (effects is! List) throw ExpressionEvalError('layer has no effects');
+  return EffectRef(effects);
 }
 
 /// Samples a raw Lottie property map (`{"a":0,"k":...}`, `{"a":1,"k":[
@@ -859,16 +914,23 @@ num _callMath(String name, List<num> args) {
 /// `.valueAtTime(t)` handler, which needs the still-lazy [PropertyRef] to
 /// sample it at a caller-chosen time instead.
 dynamic _force(dynamic v, EvalContext ctx) {
-  if (v is PropertyRef) return sampleRawProperty(v.prop, ctx.timeFrame);
+  if (v is PropertyRef) return _sample(v, ctx.timeFrame);
   return v;
+}
+
+/// [ref]'s value at [frame]: a number for a one-dimensional property —
+/// rotation, opacity, a slider — as After Effects gives it, else a list.
+dynamic _sample(PropertyRef ref, num frame) {
+  final value = sampleRawProperty(ref.prop, frame);
+  return value.length == 1 ? value.single : value;
 }
 
 /// Evaluates [node] against [ctx]/[vars]. Returns a `num`, `List<num>`,
 /// `String`, `bool`, or one of [ThisCompRef]/[MathRef]/[LayerRef]/
-/// [TransformRef]/[PropertyRef] (only valid as an intermediate value in a
-/// member/call chain — reaching a place that needs a concrete value with one
-/// of those left over is an error, [PropertyRef] excepted, which [_force]
-/// resolves on demand).
+/// [EffectRef]/[TransformRef]/[PropertyRef] (only valid as an intermediate
+/// value in a member/call chain — reaching a place that needs a concrete
+/// value with one of those left over is an error, [PropertyRef] excepted,
+/// which [_force] resolves on demand).
 dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
   switch (node) {
     case NumNode n:
@@ -898,6 +960,8 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
           return ctx.targetDims == 1
               ? ctx.baseValue[0]
               : List<num>.from(ctx.baseValue);
+        case 'index' || 'inPoint' || 'outPoint':
+          return _resolveMember(LayerRef(ctx.selfLayer), id.name, ctx);
         case 'true':
           return true;
         case 'false':
@@ -932,6 +996,9 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
       final target = _force(_eval(ix.target, ctx, vars), ctx);
       final index = _asNum(_force(_eval(ix.index, ctx, vars), ctx)).toInt();
       if (target is List) return target[index];
+      // A one-dimensional property read as a number (rotation, opacity),
+      // indexed the way this package read it as a one-element list before.
+      if (target is num && index == 0) return target;
       throw ExpressionEvalError('cannot index a non-list value');
     case MemberNode m:
       return _resolveMember(_eval(m.target, ctx, vars), m.name, ctx);
@@ -941,12 +1008,43 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
 }
 
 dynamic _resolveMember(dynamic target, String name, EvalContext ctx) {
-  if (target is LayerRef && name == 'transform') {
-    final ks = target.layer['ks'];
-    if (ks is! Map<String, dynamic>) {
-      throw ExpressionEvalError('layer has no transform');
+  if (target is LayerRef) {
+    final layer = target.layer;
+    switch (name) {
+      case 'transform':
+        final ks = layer['ks'];
+        if (ks is! Map<String, dynamic>) {
+          throw ExpressionEvalError('layer has no transform');
+        }
+        return TransformRef(ks);
+      // lottie-web's: the layer's `ind`, and its in and out frames as
+      // seconds.
+      case 'index':
+        return _layerNumber(layer, 'ind');
+      case 'inPoint':
+        return _layerNumber(layer, 'ip') / ctx.fr;
+      case 'outPoint':
+        return _layerNumber(layer, 'op') / ctx.fr;
     }
-    return TransformRef(ks);
+  }
+  if (target is ThisCompRef) {
+    num known(num? value) =>
+        value ?? (throw ExpressionEvalError('thisComp.$name is not known'));
+    switch (name) {
+      case 'width':
+        return known(ctx.compWidth);
+      case 'height':
+        return known(ctx.compHeight);
+      case 'duration':
+        return known(ctx.compDuration);
+      case 'frameDuration':
+        return 1 / ctx.fr;
+      case 'numLayers':
+        return ctx.layers.length;
+    }
+  }
+  if (target is PropertyRef && name == 'value') {
+    return _sample(target, ctx.timeFrame);
   }
   if (target is TransformRef) {
     final key = _transformAliasToKey[name];
@@ -996,26 +1094,67 @@ dynamic _resolveCall(
       final target = _eval(callee.target, ctx, vars);
       if (target is! PropertyRef) {
         throw ExpressionEvalError(
-          'valueAtTime() is only supported on a transform property reference',
+          'valueAtTime() is only supported on a property reference',
         );
       }
       if (call.args.length != 1) {
         throw ExpressionEvalError('valueAtTime() expects exactly one argument');
       }
       final tSeconds = _asNum(_force(_eval(call.args.single, ctx, vars), ctx));
-      return sampleRawProperty(target.prop, tSeconds * ctx.fr);
+      return _sample(target, tSeconds * ctx.fr);
     }
     final target = _eval(callee.target, ctx, vars);
     if (target is MathRef) {
       final args = call.args
           .map((a) => _asNum(_force(_eval(a, ctx, vars), ctx)))
           .toList();
+      if (name == 'random') return ctx._rng.nextDouble();
       return _callMath(name, args);
+    }
+    if (target is LayerRef && name == 'effect') {
+      return _selectEffect(layerEffects(target.layer), call, ctx, vars);
+    }
+    if (target is EffectRef && name == 'param') {
+      return _selectEffect(target, call, ctx, vars);
     }
     throw ExpressionEvalError('unsupported method call ".$name(...)"');
   }
   if (callee is IdentNode) {
     switch (callee.name) {
+      case 'effect':
+        return _selectEffect(layerEffects(ctx.selfLayer), call, ctx, vars);
+      case 'degreesToRadians' || 'radiansToDegrees':
+        {
+          if (call.args.length != 1) {
+            throw ExpressionEvalError(
+              '${callee.name}() expects exactly one argument',
+            );
+          }
+          final v = _asNum(_force(_eval(call.args.single, ctx, vars), ctx));
+          return callee.name == 'degreesToRadians'
+              ? v * pi / 180
+              : v * 180 / pi;
+        }
+      case 'length':
+        {
+          if (call.args.isEmpty || call.args.length > 2) {
+            throw ExpressionEvalError('length() expects one or two arguments');
+          }
+          final args = [
+            for (final a in call.args) _force(_eval(a, ctx, vars), ctx),
+          ];
+          return _length(args[0], args.length > 1 ? args[1] : null);
+        }
+      case 'normalize':
+        {
+          if (call.args.length != 1) {
+            throw ExpressionEvalError(
+              'normalize() expects exactly one argument',
+            );
+          }
+          final v = _force(_eval(call.args.single, ctx, vars), ctx);
+          return _applyBinary('/', v, _length(v, null));
+        }
       case 'random':
         {
           final args = call.args
@@ -1134,7 +1273,45 @@ dynamic _resolveCall(
       'unsupported function call "${callee.name}(...)"',
     );
   }
+  // `effect('Slider Control')('Slider')`: a call on what a call returned.
+  final target = _eval(callee, ctx, vars);
+  if (target is EffectRef) return _selectEffect(target, call, ctx, vars);
   throw ExpressionEvalError('unsupported function call');
+}
+
+/// Picks the entry of [effect] that [call]'s one argument names.
+dynamic _selectEffect(
+  EffectRef effect,
+  CallNode call,
+  EvalContext ctx,
+  Map<String, dynamic> vars,
+) {
+  if (call.args.length != 1) {
+    throw ExpressionEvalError('an effect is picked with exactly one argument');
+  }
+  return selectEffect(effect, _force(_eval(call.args.single, ctx, vars), ctx));
+}
+
+/// lottie-web's `length(a, b)`: the distance between two numbers or two
+/// points (over the dimensions both have), or from [a] to zero.
+num _length(dynamic a, dynamic b) {
+  if (a is num) return (a - (b == null ? 0 : _asNum(b))).abs();
+  final from = _numberList(a);
+  if (from == null) throw ExpressionEvalError('length() expects numbers');
+  final to = b == null ? List<num>.filled(from.length, 0) : _numberList(b);
+  if (to == null) throw ExpressionEvalError('length() expects numbers');
+  var sum = 0.0;
+  for (var i = 0; i < min(from.length, to.length); i++) {
+    sum += (to[i] - from[i]) * (to[i] - from[i]);
+  }
+  return sqrt(sum);
+}
+
+/// A number of [layer]'s, for `index`/`inPoint`/`outPoint`.
+num _layerNumber(Map<String, dynamic> layer, String key) {
+  final value = layer[key];
+  if (value is num) return value;
+  throw ExpressionEvalError('layer has no "$key"');
 }
 
 /// Executes [program] against [ctx] and returns the resulting value: the

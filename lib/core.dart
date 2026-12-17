@@ -21,3 +21,4 @@ export 'src/sanitize_crashing_layers.dart'
     show SanitizeResult, sanitizeCrashingLayers, audioLayerType;
 export 'src/strip_unsupported_effects.dart'
     show EffectStripResult, stripUnsupportedEffects;
+export 'src/track_mattes.dart' show TrackMatteResult, fixTrackMattes;

@@ -10,6 +10,7 @@ import 'bake_property_expressions.dart';
 import 'close_time_remap_gaps.dart';
 import 'sanitize_crashing_layers.dart';
 import 'strip_unsupported_effects.dart';
+import 'track_mattes.dart';
 
 /// Report of issues found in a Lottie document, without fixing anything.
 class Diagnosis {
@@ -36,6 +37,7 @@ class Diagnosis {
       layersExtended: 0,
       skippedLayers: [],
     ),
+    this.mattes = const TrackMatteResult(),
   });
 
   /// Audio layers (`ty: 6`) across the root and all precomp assets. These
@@ -59,7 +61,7 @@ class Diagnosis {
   /// mode/shape (e.g. a duration variant shorter than the keyframed
   /// segment, or an expression combining both `loopIn` and `loopOut`), a
   /// non-`wiggle()` expression on a shape path, or syntax this package's
-  /// expression evaluator doesn't understand (nested comps, `effect(...)`,
+  /// expression evaluator doesn't understand (nested comps, `lookAt()`,
   /// etc.).
   final List<String> unsupportedExpressions;
 
@@ -99,6 +101,12 @@ class Diagnosis {
   /// close automatically. See `closeTimeRemapGaps`.
   final TimeRemapGapResult timeRemapGaps;
 
+  /// Track mattes `lottie` draws wrong: a matte layer an After Effects 2023
+  /// file names elsewhere, a luma matte, a matte layer no layer uses —
+  /// [TrackMatteResult.lumaMattesLeft] those `fix` can't make it draw. See
+  /// `fixTrackMattes`.
+  final TrackMatteResult mattes;
+
   bool get hasIssues =>
       audioLayers > 0 ||
       emptyPrecomps > 0 ||
@@ -113,7 +121,9 @@ class Diagnosis {
       skippedAutoOrientLayers.isNotEmpty ||
       effects.changed ||
       timeRemapGaps.changed ||
-      timeRemapGaps.skippedLayers.isNotEmpty;
+      timeRemapGaps.skippedLayers.isNotEmpty ||
+      mattes.changed ||
+      mattes.lumaMattesLeft > 0;
 }
 
 /// Inspects a decoded Lottie [doc] (and its [rawJson] source) without
@@ -169,6 +179,7 @@ Diagnosis diagnose(
   final autoOrient = bakeAutoOrient(freshDoc);
   final effects = stripUnsupportedEffects(freshDoc);
   final timeRemapGaps = closeTimeRemapGaps(freshDoc);
+  final mattes = fixTrackMattes(freshDoc);
 
   return Diagnosis(
     audioLayers: audioLayers,
@@ -181,5 +192,6 @@ Diagnosis diagnose(
     skippedAutoOrientLayers: autoOrient.skippedLayers,
     effects: effects,
     timeRemapGaps: timeRemapGaps,
+    mattes: mattes,
   );
 }

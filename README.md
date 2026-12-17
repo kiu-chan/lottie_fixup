@@ -7,8 +7,10 @@ type, size or key order `lottie` can't read, files saved after lottie-web
 played them (LottieFiles downloads with a changed color palette), parent and
 precomp loops, expressions that `lottie` doesn't execute
 (`loopOut()`/`loopIn()`, `wiggle()`, `random()`, `time`-based motion,
-cross-layer links), auto-orient it only approximates, layer effects it
-ignores, and layers that blink out once per time-remapped loop.
+cross-layer links, effect controls), auto-orient it only approximates,
+layer effects it ignores, layers that blink out once per time-remapped
+loop, track mattes it pairs or draws wrong (After Effects 2023 mattes, luma
+mattes), and colors, drop shadows and text it misreads.
 
 ## Features
 
@@ -81,6 +83,24 @@ ignores, and layers that blink out once per time-remapped loop.
   issue #359). lottie-web plays it fine; `lottie` draws each curve wrong,
   shapes ballooning into blobs. Every layer lottie-web marked completed
   gets relative tangents back.
+- **Draws track mattes the way After Effects does** — After Effects 2023
+  lets any layer be a track matte, naming it by its index (`tp`), but
+  `lottie` only looks right above the matted layer: it mattes the layer
+  with whatever sits there and draws the real matte layer in plain sight
+  (lottie-flutter issue #418). A copy of the named layer goes right above.
+  `lottie` can't draw a luma matte at all — it draws the matte layer over
+  the matted one — so a luma matte whose brightness is its alpha (white,
+  black below any white, one gray fill or gradient) becomes an alpha
+  matte, and any other is reported. A matte layer no layer uses, which lottie-web
+  never draws, is hidden.
+- **Draws colors, drop shadows and text `lottie` misreads** — a color
+  channel above 1, which After Effects lets a color run to, makes `lottie`
+  read the whole color as 0–255, near black, and a negative channel wraps
+  around: each is clamped, as lottie-web does. A Drop Shadow exported from
+  After Effects in another language draws no shadow, since `lottie` finds
+  its values by their English names: they're renamed. Text whose font the
+  file doesn't declare draws nothing: the font is declared, as the first
+  declared font, which lottie-web falls back to.
 - **Stops mid-playback `Missing values for keyframe.` crashes** — an
   animated property left with a keyframe that has no end value and nothing
   to borrow one from (its next keyframe has no value either) throws the
@@ -105,11 +125,15 @@ ignores, and layers that blink out once per time-remapped loop.
   properties including `skew`/`skewAxis`, copied exactly when that's the
   whole expression on a never-animated property, sampled when combined with
   other math or via `.valueAtTime(t)`) and the same-layer equivalent
-  (`thisLayer.transform.position`, or bare `transform.position`), the
-  `Math.*` namespace,
+  (`thisLayer.transform.position`, or bare `transform.position`), effect
+  controls (`effect('Slider Control')('Slider')`, on the layer itself or
+  another, copied exactly when that's the whole expression), the layer's
+  `index`/`inPoint`/`outPoint`, `thisComp.width`/`height`/`duration`/
+  `frameDuration`/`numLayers`, the `Math.*` namespace,
   `linear()`/`ease()`/`easeIn()`/`easeOut()`/`clamp()`,
-  `add()`/`sub()`/`mul()`/`div()`/`value`, `posterizeTime()`, and
-  `random()`/`wiggle()` (a deterministic, seeded approximation — After
+  `add()`/`sub()`/`mul()`/`div()`/`value`, `length()`/`normalize()`,
+  `degreesToRadians()`/`radiansToDegrees()`, `posterizeTime()`, and
+  `random()`/`Math.random()`/`wiggle()` (a deterministic, seeded approximation — After
   Effects' own noise/PRNG can't be reproduced bit-for-bit, but this is
   reproducible across builds and beats a frozen property). A `wiggle()`-only
   expression on a shape path wiggles each vertex independently.
@@ -256,13 +280,19 @@ dart run lottie_fixup fix --no-keyframed-properties assets/animations/*.json
 
 - Expressions this package's small evaluator doesn't understand are reported
   (`diagnose`, or `FixResult.propertyBake.skippedExpressions`) but left
-  untouched, notably: `effect(...)` (Effects Controller references, e.g. a
-  Slider/Angle/Checkbox control used as a rig parameter); a reference into a
-  comp more than one `thisComp.layer(...)` hop away; `for`/`while` loops or
+  untouched, notably: a reference into a comp more than one
+  `thisComp.layer(...)` hop away; an effect control picked by a name or
+  index computed at run time, or a Layer Control; `for`/`while` loops or
   user-defined functions (no such grammar exists); text-layer/`sourceText`
-  animator expressions; comp `marker.*` references; `Math.random()` (as
-  opposed to the supported top-level `random()`); the vector-math helpers
-  `length()`/`normalize()`/`cross()`/`dot()`; and `lookAt()`.
+  animator expressions; comp `marker.*` references; `timeToFrames()`/
+  `framesToTime()`; the vector-math helpers `cross()`/`dot()`; `lookAt()`;
+  and `thisComp.duration` inside a precomp, whose duration a Lottie file
+  doesn't keep.
+- A luma matte is turned into an alpha matte only where that draws exactly
+  the same (`FixResult.mattes.lumaMattesLeft` counts the others): a matte
+  of colors, of grays drawn over each other, of an image or of text keeps
+  `lottie` drawing the matte layer over the matted one. `lottie` can't draw
+  a matte layer's own matte either.
 - `'offset'`/`'continue'` on a non-numeric value (a shape path, for example,
   rather than position/scale/rotation/opacity) is reported rather than
   baked, since those modes work by doing arithmetic directly on the value.

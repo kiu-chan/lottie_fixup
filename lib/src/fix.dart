@@ -5,6 +5,7 @@ import 'bake_property_expressions.dart';
 import 'close_time_remap_gaps.dart';
 import 'sanitize_crashing_layers.dart';
 import 'strip_unsupported_effects.dart';
+import 'track_mattes.dart';
 
 /// Combined result of running all fixes on a document.
 class FixResult {
@@ -25,6 +26,7 @@ class FixResult {
       layersExtended: 0,
       skippedLayers: [],
     ),
+    this.mattes = const TrackMatteResult(),
   });
 
   final SanitizeResult sanitize;
@@ -33,6 +35,7 @@ class FixResult {
   final AutoOrientBakeResult autoOrient;
   final EffectStripResult effects;
   final TimeRemapGapResult timeRemapGaps;
+  final TrackMatteResult mattes;
 
   bool get changed =>
       sanitize.changed ||
@@ -40,7 +43,8 @@ class FixResult {
       propertyBake.changed ||
       autoOrient.changed ||
       effects.changed ||
-      timeRemapGaps.changed;
+      timeRemapGaps.changed ||
+      mattes.changed;
 }
 
 /// Runs every fix on [doc] in place: restores the paths of a file saved
@@ -53,9 +57,12 @@ class FixResult {
 /// oriented along the position they just baked — removes the layer effects
 /// `lottie` ignores, once no expression is left to read them, and finally
 /// extends layers that miss a frame at either end of their precomp's
-/// time-remapped cycle, once a looping time remap is real keyframes. Last,
-/// it repairs any keyframes the bakes left that `lottie` couldn't draw
-/// (see [SanitizeResult.tooSmallMovesSnapped]). Safe to call repeatedly.
+/// time-remapped cycle, once a looping time remap is real keyframes, and
+/// rewrites track mattes into the form `lottie` draws — a copy of the
+/// matte layer an After Effects 2023 file names, an alpha matte for a luma
+/// one — with the values the bakes left. Last, it repairs any keyframes
+/// the bakes left that `lottie` couldn't draw (see
+/// [SanitizeResult.tooSmallMovesSnapped]). Safe to call repeatedly.
 ///
 /// [options] toggles the parts of the property-expression pass that are
 /// approximations or judgment calls rather than an exact match to After
@@ -70,6 +77,7 @@ FixResult fix(
   final autoOrient = bakeAutoOrient(doc);
   final effects = stripUnsupportedEffects(doc);
   final timeRemapGaps = closeTimeRemapGaps(doc);
+  final mattes = fixTrackMattes(doc);
   return FixResult(
     // Baked keyframes can hold the same drawing crashes sanitize repairs in
     // the input, so those repairs run once more on the result.
@@ -79,5 +87,6 @@ FixResult fix(
     autoOrient: autoOrient,
     effects: effects,
     timeRemapGaps: timeRemapGaps,
+    mattes: mattes,
   );
 }

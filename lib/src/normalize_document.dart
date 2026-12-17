@@ -42,6 +42,12 @@ class NormalizeCounts {
   /// See `SanitizeResult.numericStringValuesFixed`.
   int numericStringValuesFixed = 0;
 
+  /// See `SanitizeResult.outOfRangeColorsFixed`.
+  int outOfRangeColorsFixed = 0;
+
+  /// See `SanitizeResult.dropShadowNamesFixed`.
+  int dropShadowNamesFixed = 0;
+
   /// See `SanitizeResult.propertiesWithEmptyKeyframes`.
   final List<String> propertiesWithEmptyKeyframes = [];
 }
@@ -584,6 +590,9 @@ class _Normalizer {
       final values = _list(effect, 'ef');
       if (values == null) continue;
       _objectsOnly(values);
+      if (type == 25 && _nameDropShadowValues(values)) {
+        counts.dropShadowNamesFixed++;
+      }
       for (var j = 0; j < values.length; j++) {
         final value = values[j] as Map;
         final path = 'ef[$i].ef[$j].v';
@@ -606,6 +615,34 @@ class _Normalizer {
         }
       }
     }
+  }
+
+  /// The names `lottie` tells a Drop Shadow's values apart by, in the order
+  /// After Effects lists them.
+  static const _dropShadowNames = [
+    'Shadow Color',
+    'Opacity',
+    'Direction',
+    'Distance',
+    'Softness',
+  ];
+
+  /// Names a Drop Shadow's values the way `lottie` looks them up. After
+  /// Effects exports the names in its own language (`Schattenfarbe`,
+  /// `Deckkraft`...), and `lottie` draws no shadow without the English
+  /// ones; lottie-web takes the values by their position, which is what
+  /// they're named by here. Returns whether a name changed.
+  static bool _nameDropShadowValues(List<dynamic> values) {
+    // lottie-web reads all five; a shadow with fewer it can't draw either.
+    if (values.length < _dropShadowNames.length) return false;
+    var renamed = false;
+    for (var j = 0; j < _dropShadowNames.length; j++) {
+      final value = values[j] as Map;
+      if (value['nm'] == _dropShadowNames[j]) continue;
+      value['nm'] = _dropShadowNames[j];
+      renamed = true;
+    }
+    return renamed;
   }
 
   // --- Shapes ---------------------------------------------------------
@@ -710,6 +747,42 @@ class _Normalizer {
     if (_before(g, 'k', 'p')) _moveToFront(g, const ['p']);
     _field(g, 'p', _Field.integer);
     _property(g, 'k', _Value.gradient, '$path.g.k');
+    final colors = g['k'];
+    if (colors is! Map) return;
+    final stops = colors['k'];
+    if (stops is List && stops.isNotEmpty && stops.first is Map) {
+      for (final keyframe in stops) {
+        for (final key in const ['s', 'e']) {
+          _clampGradientColors((keyframe as Map)[key], g['p']);
+        }
+      }
+    } else {
+      _clampGradientColors(stops, g['p']);
+    }
+  }
+
+  /// Moves each color stop's channels in [stops] into 0 to 1. `lottie`
+  /// reads them as 0 to 1 and wraps one outside around (`1.2` comes out as
+  /// `0.2`, `-0.2` as `0.8`), where lottie-web takes the nearest value in
+  /// range. [count] is the number of color stops, as `g.p` gives it; the
+  /// opacity stops after them `lottie` reads into range itself.
+  void _clampGradientColors(dynamic stops, dynamic count) {
+    if (stops is! List || stops.any((e) => e is! num)) return;
+    final available = stops.length ~/ 4;
+    final colorStops = count is num && count > 0
+        ? math.min(count.toInt(), available)
+        : available;
+    var fixed = false;
+    for (var stop = 0; stop < colorStops; stop++) {
+      for (var channel = 1; channel <= 3; channel++) {
+        final i = stop * 4 + channel;
+        final value = stops[i] as num;
+        if (value >= 0 && value <= 1) continue;
+        stops[i] = value.clamp(0, 1);
+        fixed = true;
+      }
+    }
+    if (fixed) counts.outOfRangeColorsFixed++;
   }
 
   /// A stroke's dashes: a dash or gap with no length goes, since `lottie`
@@ -884,7 +957,7 @@ class _Normalizer {
     if (numbers == null || numbers.isEmpty) return _invalid;
     // A lone number isn't a color.
     if (number != null && kind == _Value.color) return _invalid;
-    final List<dynamic> fixed;
+    List<dynamic> fixed;
     switch (kind) {
       case _Value.point:
         fixed = numbers.length >= 2 ? numbers : [numbers.first, 0];
@@ -898,7 +971,28 @@ class _Normalizer {
     if (number != null || fixed.length != numbers.length) {
       counts.componentCountsFixed++;
     }
+    if (kind == _Value.color) fixed = _colorInRange(fixed);
     return identical(fixed, value) ? value : fixed;
+  }
+
+  /// [color] (three or four numbers) with its red, green and blue moved
+  /// into the range `lottie` reads them in. `lottie` reads a color as 0 to
+  /// 1 unless a channel is above 1, and then as 0 to 255; lottie-web always
+  /// reads 0 to 1 and takes the nearest value in range. So a color with a
+  /// channel above 1 and a fraction in it is a 0 to 1 color After Effects
+  /// lets run over (`[1.2, 0.5, 0.1]`, which `lottie` draws near black),
+  /// while one of whole numbers is 0 to 255, as `lottie` reads it. A
+  /// negative channel `lottie` wraps around to near full.
+  List<dynamic> _colorInRange(List<dynamic> color) {
+    final rgb = color.take(3).cast<num>();
+    if (rgb.every((c) => c >= 0 && c <= 1)) return color;
+    final max = rgb.any((c) => c > 1) && rgb.every(_isWhole) ? 255 : 1;
+    if (rgb.every((c) => c >= 0 && c <= max)) return color;
+    counts.outOfRangeColorsFixed++;
+    return [
+      for (var i = 0; i < color.length; i++)
+        i < 3 ? (color[i] as num).clamp(0, max) : color[i],
+    ];
   }
 
   /// An `{x, y}` point object, each axis a number or a list starting with
@@ -1057,7 +1151,8 @@ class _Normalizer {
       _field(document, key, _Field.number);
     }
     _field(document, 'of', _Field.boolean);
-    // Colors: read as three numbers, the rest skipped.
+    // Colors: read as three numbers from 0 to 1, the rest skipped; a
+    // channel out of range `lottie` wraps around, lottie-web clamps.
     for (final key in const ['fc', 'sc']) {
       if (!document.containsKey(key)) continue;
       final value = document[key];
@@ -1065,15 +1160,21 @@ class _Normalizer {
       if (numbers == null || numbers.isEmpty) {
         document.remove(key);
         counts.mistypedValuesFixed++;
-      } else if (numbers.length < 3) {
-        document[key] = [
-          ...numbers,
-          for (var i = numbers.length; i < 3; i++) 0,
-        ];
-        counts.componentCountsFixed++;
-      } else if (!identical(numbers, value)) {
-        document[key] = numbers;
+        continue;
       }
+      var color = numbers;
+      if (color.length < 3) {
+        color = [...color, for (var i = color.length; i < 3; i++) 0];
+        counts.componentCountsFixed++;
+      }
+      if (color.take(3).any((c) => (c as num) < 0 || c > 1)) {
+        color = [
+          for (var i = 0; i < color.length; i++)
+            i < 3 ? (color[i] as num).clamp(0, 1) : color[i],
+        ];
+        counts.outOfRangeColorsFixed++;
+      }
+      if (!identical(color, value)) document[key] = color;
     }
     // The text box's position and size: read as exactly two numbers.
     for (final key in const ['ps', 'sz']) {

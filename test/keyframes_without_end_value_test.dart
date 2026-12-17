@@ -249,6 +249,11 @@ void main() {
           },
         ],
         'assets': <dynamic>[],
+        'fonts': {
+          'list': [
+            {'fName': 'Sans', 'fFamily': 'Sans', 'fStyle': 'Regular'},
+          ],
+        },
       };
 
       final result = sanitizeCrashingLayers(doc);

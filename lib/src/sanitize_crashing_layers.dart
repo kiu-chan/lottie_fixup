@@ -61,6 +61,9 @@ class SanitizeResult {
     this.keysReordered = 0,
     this.glyphShapesGrouped = 0,
     this.lottieWebLayersRestored = 0,
+    this.outOfRangeColorsFixed = 0,
+    this.dropShadowNamesFixed = 0,
+    this.missingFontsDeclared = 0,
   });
 
   /// Audio layers (`ty: 6`) removed. These ship without a transform block
@@ -357,6 +360,35 @@ class SanitizeResult {
   /// again when it plays it. Not a crash: the file loads, but draws wrong.
   final int lottieWebLayersRestored;
 
+  /// Colors with a channel `lottie` reads out of range, moved into it.
+  /// `lottie` reads a fill's, stroke's or text animator's color as 0 to 1
+  /// unless a channel is above 1, and then as 0 to 255, so a 0 to 1 color
+  /// After Effects let run over, such as `[1.2, 0.5, 0.1]`, comes out near
+  /// black; lottie-web takes the nearest value in range, orange here. A
+  /// color whose channels are all whole numbers is left as the 0 to 255
+  /// color `lottie` reads it as. A gradient stop's or text's color
+  /// `lottie` always reads as 0 to 1 and wraps around past either end
+  /// (`1.2` as `0.2`), as it does a negative channel anywhere; each is
+  /// clamped. Not a crash: the file loads, but draws the wrong colors.
+  final int outOfRangeColorsFixed;
+
+  /// Drop Shadows whose values were named the way `lottie` looks them up.
+  /// After Effects exports the names in its own language (`Schattenfarbe`
+  /// in German), and `lottie` draws the shadow only with the English ones;
+  /// lottie-web reads the values by position, which they're named by.
+  /// Not a crash: the file loads, but draws no shadow.
+  final int dropShadowNamesFixed;
+
+  /// Fonts a text layer names but the file doesn't declare in
+  /// `fonts.list`, now declared: `lottie` draws nothing for a text layer
+  /// whose font it can't find, while lottie-web falls back to the first
+  /// font the file declares. Each is declared as a copy of that first font
+  /// under the missing name; in a file that declares none, under its own
+  /// name, which Flutter draws in its default font unless the app has a
+  /// font family of that name. Not a crash: the file loads, but draws
+  /// no text.
+  final int missingFontsDeclared;
+
   bool get changed =>
       audioLayersRemoved > 0 ||
       emptyPrecompsRemoved > 0 ||
@@ -385,7 +417,10 @@ class SanitizeResult {
       componentCountsFixed > 0 ||
       keysReordered > 0 ||
       glyphShapesGrouped > 0 ||
-      lottieWebLayersRestored > 0;
+      lottieWebLayersRestored > 0 ||
+      outOfRangeColorsFixed > 0 ||
+      dropShadowNamesFixed > 0 ||
+      missingFontsDeclared > 0;
 }
 
 /// Removes crashing/dead layers, assets, masks, and shape content from
@@ -641,6 +676,8 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     }
   }
 
+  final missingFontsDeclared = _declareMissingFonts(doc, assets);
+
   final compositionSettingsProblems = <String>[
     if (doc['fr'] is! num || (doc['fr'] as num) <= 0)
       'fr: frame rate is ${doc['fr'] ?? 'missing'}, must be above 0',
@@ -681,6 +718,9 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     keysReordered: normalized.keysReordered,
     glyphShapesGrouped: normalized.glyphShapesGrouped,
     lottieWebLayersRestored: lottieWebLayersRestored,
+    outOfRangeColorsFixed: normalized.outOfRangeColorsFixed,
+    dropShadowNamesFixed: normalized.dropShadowNamesFixed,
+    missingFontsDeclared: missingFontsDeclared,
   );
 }
 
@@ -725,6 +765,9 @@ SanitizeResult repairDegeneratePathsAgain(
     keysReordered: result.keysReordered,
     glyphShapesGrouped: result.glyphShapesGrouped,
     lottieWebLayersRestored: result.lottieWebLayersRestored,
+    outOfRangeColorsFixed: result.outOfRangeColorsFixed,
+    dropShadowNamesFixed: result.dropShadowNamesFixed,
+    missingFontsDeclared: result.missingFontsDeclared,
   );
 }
 
@@ -888,6 +931,78 @@ bool _isAlwaysZero(dynamic prop) {
         keyframe is Map &&
         [keyframe['s'], keyframe['e']].every((v) => v == null || _isZero(v)),
   );
+}
+
+/// Declares in `fonts.list` each font a text layer's document names (`f`)
+/// that the file doesn't; see [SanitizeResult.missingFontsDeclared].
+/// Returns how many it declared.
+int _declareMissingFonts(Map<String, dynamic> doc, List<dynamic> assets) {
+  final named = <String>{};
+  void document(dynamic value) {
+    if (value is Map && value['f'] is String) named.add(value['f'] as String);
+  }
+
+  _forEachLayerList(doc, assets, (layers) {
+    for (final layer in layers) {
+      if (layer is! Map || layer['ty'] != 5) continue;
+      final text = layer['t'];
+      final property = text is Map ? text['d'] : null;
+      final value = property is Map ? property['k'] : null;
+      if (value is List) {
+        for (final keyframe in value) {
+          if (keyframe is Map) document(keyframe['s']);
+        }
+      } else {
+        document(value);
+      }
+    }
+  });
+  if (named.isEmpty) return 0;
+
+  final Map<dynamic, dynamic> fonts;
+  if (doc['fonts'] case final Map existing) {
+    fonts = existing;
+  } else {
+    doc['fonts'] = fonts = <String, dynamic>{};
+  }
+  final List<dynamic> list;
+  if (fonts['list'] case final List existing) {
+    list = existing;
+  } else {
+    fonts['list'] = list = <dynamic>[];
+  }
+  final declared = {
+    for (final font in list)
+      if (font is Map) font['fName'],
+  };
+  final first = list.whereType<Map>().firstOrNull;
+  var added = 0;
+  for (final name in named) {
+    if (declared.contains(name)) continue;
+    list.add(
+      first != null
+          ? <String, dynamic>{..._copyJson(first) as Map, 'fName': name}
+          : <String, dynamic>{
+              'fName': name,
+              'fFamily': name,
+              'fStyle': 'Regular',
+              'ascent': 75,
+            },
+    );
+    added++;
+  }
+  return added;
+}
+
+/// A deep copy of a JSON value.
+dynamic _copyJson(dynamic value) {
+  if (value is Map) {
+    return <String, dynamic>{
+      for (final entry in value.entries) '${entry.key}': _copyJson(entry.value),
+    };
+  }
+  if (value is List) return [for (final e in value) _copyJson(e)];
+  return value;
 }
 
 List<dynamic> _layersOf(Map<String, dynamic> doc) =>

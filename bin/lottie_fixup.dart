@@ -15,8 +15,9 @@ Usage:
             order lottie can't read, restores paths saved by lottie-web,
             bakes loopOut()/loopIn() and other expressions, bakes
             auto-orient into plain rotation keyframes, removes layer effects
-            lottie ignores, and extends layers that blink out once per
-            time-remapped loop.
+            lottie ignores, extends layers that blink out once per
+            time-remapped loop, and rewrites track mattes (After Effects
+            2023 matte layers, luma mattes) into ones lottie draws.
 
 Flags (each opts out of one approximation/judgment call in expression
 baking; see BakeOptions in the library docs for details on each):
@@ -179,6 +180,15 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
         'of their time-remapped cycle (blinks out every loop)',
       );
     }
+    for (final line in _matteRepairs(report.mattes)) {
+      print('  - $line that lottie draws wrong');
+    }
+    if (report.mattes.lumaMattesLeft > 0) {
+      print(
+        '  ! ${report.mattes.lumaMattesLeft} luma matte(s) will be left '
+        'as-is: lottie draws the matte layer instead of matting with it',
+      );
+    }
     for (final expr in report.unsupportedExpressions.toSet()) {
       print('  ! unsupported expression, will be left as-is: $expr');
     }
@@ -299,6 +309,9 @@ void _runFix(List<String> paths, BakeOptions options) {
           'cover their time-remapped cycle',
         );
       }
+      for (final line in _matteRepairs(result.mattes)) {
+        parts.add('fixed $line');
+      }
       print('$path: ${parts.join(', ')}.');
     }
 
@@ -314,6 +327,12 @@ void _runFix(List<String> paths, BakeOptions options) {
     }
     for (final layer in result.timeRemapGaps.skippedLayers) {
       print('  ! skipped time-remap gap: $layer');
+    }
+    if (result.mattes.lumaMattesLeft > 0) {
+      print(
+        '  ! left ${result.mattes.lumaMattesLeft} luma matte(s) lottie '
+        'can\'t draw',
+      );
     }
     for (final warning in result.sanitize.layersMissingTransform) {
       print('  ! layer missing "ks" (transform), may still crash: $warning');
@@ -377,6 +396,24 @@ List<String> _sanitizeRenderRepairs(SanitizeResult sanitize) => [
   if (sanitize.lottieWebLayersRestored > 0)
     '${sanitize.lottieWebLayersRestored} layer(s) whose paths lottie-web '
         'saved changed',
+  if (sanitize.outOfRangeColorsFixed > 0)
+    '${sanitize.outOfRangeColorsFixed} color(s) out of range',
+  if (sanitize.dropShadowNamesFixed > 0)
+    '${sanitize.dropShadowNamesFixed} drop shadow(s) with translated value '
+        'names',
+  if (sanitize.missingFontsDeclared > 0)
+    '${sanitize.missingFontsDeclared} undeclared text font(s)',
+];
+
+/// One phrase per kind of track matte repair [mattes] made (or would
+/// make), the same wording for `diagnose` and `fix`.
+List<String> _matteRepairs(TrackMatteResult mattes) => [
+  if (mattes.mattesRelinked > 0)
+    '${mattes.mattesRelinked} track matte(s) naming their matte layer (tp)',
+  if (mattes.lumaMattesConverted > 0)
+    '${mattes.lumaMattesConverted} luma matte(s)',
+  if (mattes.matteLayersHidden > 0)
+    '${mattes.matteLayersHidden} unused matte layer(s)',
 ];
 
 /// "3 layer effect(s) (Slider Control, Tint)", or "1 empty layer effect
