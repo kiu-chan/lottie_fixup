@@ -1,13 +1,17 @@
 // ignore_for_file: avoid_print
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:lottie_fixup/core.dart';
+import 'package:lottie_fixup/src/lottie_file.dart';
 
 const _usage = '''
 Usage:
-  dart run lottie_fixup diagnose [flags] <file.json> [other files...]
-  dart run lottie_fixup fix [flags] <file.json> [other files...]
+  dart run lottie_fixup diagnose [flags] <file> [other files...]
+  dart run lottie_fixup fix [flags] <file> [other files...]
+
+  Each file is a Lottie animation as .json, a .lottie archive (every
+  animation in it) or a .tgs sticker (gzipped JSON), and is written back
+  in its own format.
 
   diagnose  only reports issues, does not modify the file.
   fix       fixes in place: removes/repairs crashing layers, assets, masks,
@@ -89,278 +93,315 @@ void main(List<String> args) {
 
 void _runDiagnose(List<String> paths, BakeOptions options) {
   for (final path in paths) {
-    final raw = File(path).readAsStringSync();
-    final doc = jsonDecode(raw) as Map<String, dynamic>;
-    final report = diagnose(raw, doc, options: options);
+    final file = _read(path);
+    if (file == null) continue;
+    for (final animation in file.animations) {
+      _printDiagnosis(
+        _label(path, animation),
+        diagnose(animation.json, animation.doc, options: options),
+      );
+    }
+  }
+}
 
-    if (!report.hasIssues) {
-      print('$path: no issues detected.');
-      continue;
-    }
-    print('$path:');
-    if (report.audioLayers > 0) {
-      print('  - ${report.audioLayers} audio layer(s) (ty=6) that may crash');
-    }
-    if (report.emptyPrecomps > 0) {
-      print('  - ${report.emptyPrecomps} empty precomp(s)');
-    }
-    if (report.sanitize.precompLayersWithBadRefRemoved > 0) {
-      print(
-        '  - ${report.sanitize.precompLayersWithBadRefRemoved} precomp '
-        'layer(s) with an unresolvable refId that may crash',
-      );
-    }
-    if (report.sanitize.textLayersMissingDataRemoved > 0) {
-      print(
-        '  - ${report.sanitize.textLayersMissingDataRemoved} text layer(s) '
-        'missing document data that may crash',
-      );
-    }
-    if (report.sanitize.assetsMissingIdRemoved > 0) {
-      print(
-        '  - ${report.sanitize.assetsMissingIdRemoved} asset(s) with no '
-        'usable id that may crash',
-      );
-    }
-    if (report.sanitize.maskEntriesRemoved > 0) {
-      print(
-        '  - ${report.sanitize.maskEntriesRemoved} malformed mask '
-        'entrie(s) that may crash',
-      );
-    }
-    if (report.sanitize.malformedShapeContentRemoved > 0) {
-      print(
-        '  - ${report.sanitize.malformedShapeContentRemoved} malformed '
-        'shape item(s) that may crash',
-      );
-    }
-    if (report.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
-      print(
-        '  - ${report.sanitize.invalidStrokeCapsOrJoinsFixed} stroke(s) '
-        'with an out-of-range cap/join value',
-      );
-    }
-    if (report.sanitize.keyframesWithoutEndValueFixed > 0) {
-      print(
-        '  - ${report.sanitize.keyframesWithoutEndValueFixed} animated '
-        'propert(y/ies) with a keyframe missing its end value that may crash',
-      );
-    }
-    for (final line in _sanitizeRepairs(report.sanitize)) {
-      print('  - $line that may crash');
-    }
-    for (final line in _sanitizeRenderRepairs(report.sanitize)) {
-      print('  - $line that lottie draws wrong');
-    }
-    if (report.loopExpressionsToBake > 0) {
-      print(
-        '  - ${report.loopExpressionsToBake} unbaked loopOut()/loopIn() expression(s)',
-      );
-    }
-    if (report.propertyExpressionsToBake > 0) {
-      print(
-        '  - ${report.propertyExpressionsToBake} unbaked property expression(s) '
-        '(cross-layer link, time-based, random()/wiggle())',
-      );
-    }
-    if (report.autoOrientLayersToBake > 0) {
-      print(
-        '  - ${report.autoOrientLayersToBake} auto-oriented layer(s) that '
-        'lottie renders with the wrong rotation',
-      );
-    }
-    if (report.colorEffects.effectsBaked > 0) {
-      print(
-        '  - ${report.colorEffects.effectsBaked} Fill/Tint effect(s) lottie '
-        "doesn't draw (the colors stay as before the effect)",
-      );
-    }
-    if (report.effects.changed) {
-      print(
-        '  - ${_effectsSummary(report.effects)} that lottie ignores '
-        '(load warning)',
-      );
-    }
-    if (report.timeRemapGaps.layersExtended > 0) {
-      print(
-        '  - ${report.timeRemapGaps.layersExtended} layer(s) missing a frame '
-        'of their time-remapped cycle (blinks out every loop)',
-      );
-    }
-    for (final line in _matteRepairs(report.mattes)) {
-      print('  - $line that lottie draws wrong');
-    }
-    if (report.mattes.lumaMattesLeft > 0) {
-      print(
-        '  ! ${report.mattes.lumaMattesLeft} luma matte(s) will be left '
-        'as-is: lottie draws the matte layer instead of matting with it',
-      );
-    }
-    for (final expr in report.unsupportedExpressions.toSet()) {
-      print('  ! unsupported expression, will be left as-is: $expr');
-    }
-    for (final layer in report.skippedAutoOrientLayers) {
-      print('  ! auto-orient will be left as-is: $layer');
-    }
-    for (final effect in report.colorEffects.skippedEffects) {
-      print("  ! Fill/Tint effect lottie can't draw, will be removed: $effect");
-    }
-    for (final layer in report.timeRemapGaps.skippedLayers) {
-      print('  ! time-remap gap will be left as-is: $layer');
-    }
-    for (final warning in report.sanitize.layersMissingTransform) {
-      print('  ! layer missing "ks" (transform), may still crash: $warning');
-    }
-    for (final problem in report.sanitize.compositionSettingsProblems) {
-      print('  ! composition setting lottie cannot play: $problem');
-    }
+void _printDiagnosis(String label, Diagnosis report) {
+  if (!report.hasIssues) {
+    print('$label: no issues detected.');
+    return;
+  }
+  print('$label:');
+  if (report.audioLayers > 0) {
+    print('  - ${report.audioLayers} audio layer(s) (ty=6) that may crash');
+  }
+  if (report.emptyPrecomps > 0) {
+    print('  - ${report.emptyPrecomps} empty precomp(s)');
+  }
+  if (report.sanitize.precompLayersWithBadRefRemoved > 0) {
+    print(
+      '  - ${report.sanitize.precompLayersWithBadRefRemoved} precomp '
+      'layer(s) with an unresolvable refId that may crash',
+    );
+  }
+  if (report.sanitize.textLayersMissingDataRemoved > 0) {
+    print(
+      '  - ${report.sanitize.textLayersMissingDataRemoved} text layer(s) '
+      'missing document data that may crash',
+    );
+  }
+  if (report.sanitize.assetsMissingIdRemoved > 0) {
+    print(
+      '  - ${report.sanitize.assetsMissingIdRemoved} asset(s) with no '
+      'usable id that may crash',
+    );
+  }
+  if (report.sanitize.maskEntriesRemoved > 0) {
+    print(
+      '  - ${report.sanitize.maskEntriesRemoved} malformed mask '
+      'entrie(s) that may crash',
+    );
+  }
+  if (report.sanitize.malformedShapeContentRemoved > 0) {
+    print(
+      '  - ${report.sanitize.malformedShapeContentRemoved} malformed '
+      'shape item(s) that may crash',
+    );
+  }
+  if (report.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
+    print(
+      '  - ${report.sanitize.invalidStrokeCapsOrJoinsFixed} stroke(s) '
+      'with an out-of-range cap/join value',
+    );
+  }
+  if (report.sanitize.keyframesWithoutEndValueFixed > 0) {
+    print(
+      '  - ${report.sanitize.keyframesWithoutEndValueFixed} animated '
+      'propert(y/ies) with a keyframe missing its end value that may crash',
+    );
+  }
+  for (final line in _sanitizeRepairs(report.sanitize)) {
+    print('  - $line that may crash');
+  }
+  for (final line in _sanitizeRenderRepairs(report.sanitize)) {
+    print('  - $line that lottie draws wrong');
+  }
+  if (report.loopExpressionsToBake > 0) {
+    print(
+      '  - ${report.loopExpressionsToBake} unbaked loopOut()/loopIn() expression(s)',
+    );
+  }
+  if (report.propertyExpressionsToBake > 0) {
+    print(
+      '  - ${report.propertyExpressionsToBake} unbaked property expression(s) '
+      '(cross-layer link, time-based, random()/wiggle())',
+    );
+  }
+  if (report.autoOrientLayersToBake > 0) {
+    print(
+      '  - ${report.autoOrientLayersToBake} auto-oriented layer(s) that '
+      'lottie renders with the wrong rotation',
+    );
+  }
+  if (report.colorEffects.effectsBaked > 0) {
+    print(
+      '  - ${report.colorEffects.effectsBaked} Fill/Tint effect(s) lottie '
+      "doesn't draw (the colors stay as before the effect)",
+    );
+  }
+  if (report.effects.changed) {
+    print(
+      '  - ${_effectsSummary(report.effects)} that lottie ignores '
+      '(load warning)',
+    );
+  }
+  if (report.timeRemapGaps.layersExtended > 0) {
+    print(
+      '  - ${report.timeRemapGaps.layersExtended} layer(s) missing a frame '
+      'of their time-remapped cycle (blinks out every loop)',
+    );
+  }
+  for (final line in _matteRepairs(report.mattes)) {
+    print('  - $line that lottie draws wrong');
+  }
+  if (report.mattes.lumaMattesLeft > 0) {
+    print(
+      '  ! ${report.mattes.lumaMattesLeft} luma matte(s) will be left '
+      'as-is: lottie draws the matte layer instead of matting with it',
+    );
+  }
+  for (final expr in report.unsupportedExpressions.toSet()) {
+    print('  ! unsupported expression, will be left as-is: ${_oneLine(expr)}');
+  }
+  for (final layer in report.skippedAutoOrientLayers) {
+    print('  ! auto-orient will be left as-is: $layer');
+  }
+  for (final effect in report.colorEffects.skippedEffects) {
+    print("  ! Fill/Tint effect lottie can't draw, will be removed: $effect");
+  }
+  for (final layer in report.timeRemapGaps.skippedLayers) {
+    print('  ! time-remap gap will be left as-is: $layer');
+  }
+  for (final warning in report.sanitize.layersMissingTransform) {
+    print('  ! layer missing "ks" (transform), may still crash: $warning');
+  }
+  for (final problem in report.sanitize.compositionSettingsProblems) {
+    print('  ! composition setting lottie cannot play: $problem');
   }
 }
 
 void _runFix(List<String> paths, BakeOptions options) {
   for (final path in paths) {
-    final file = File(path);
-    final doc = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-    final result = fix(doc, options: options);
-
-    if (!result.changed) {
-      print('$path: nothing to fix.');
-    } else {
-      file.writeAsStringSync(jsonEncode(doc));
-
-      final parts = <String>[];
-      if (result.sanitize.audioLayersRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.audioLayersRemoved} audio layer(s)',
-        );
-      }
-      if (result.sanitize.emptyPrecompsRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.emptyPrecompsRemoved} empty precomp(s)',
-        );
-      }
-      if (result.sanitize.unreferencedAssetsRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.unreferencedAssetsRemoved} '
-          'unreferenced asset(s)',
-        );
-      }
-      if (result.sanitize.precompLayersWithBadRefRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.precompLayersWithBadRefRemoved} '
-          'precomp layer(s) with an unresolvable refId',
-        );
-      }
-      if (result.sanitize.textLayersMissingDataRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.textLayersMissingDataRemoved} text '
-          'layer(s) missing document data',
-        );
-      }
-      if (result.sanitize.assetsMissingIdRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.assetsMissingIdRemoved} asset(s) with '
-          'no usable id',
-        );
-      }
-      if (result.sanitize.maskEntriesRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.maskEntriesRemoved} malformed mask '
-          'entrie(s)',
-        );
-      }
-      if (result.sanitize.malformedShapeContentRemoved > 0) {
-        parts.add(
-          'removed ${result.sanitize.malformedShapeContentRemoved} '
-          'malformed shape item(s)',
-        );
-      }
-      if (result.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
-        parts.add(
-          'fixed ${result.sanitize.invalidStrokeCapsOrJoinsFixed} stroke(s) '
-          'with an out-of-range cap/join value',
-        );
-      }
-      if (result.sanitize.keyframesWithoutEndValueFixed > 0) {
-        parts.add(
-          'held ${result.sanitize.keyframesWithoutEndValueFixed} '
-          'keyframe(s) missing an end value',
-        );
-      }
-      for (final line in [
-        ..._sanitizeRepairs(result.sanitize),
-        ..._sanitizeRenderRepairs(result.sanitize),
-      ]) {
-        parts.add('fixed $line');
-      }
-      if (result.bake.propertiesBaked > 0) {
-        parts.add(
-          'baked ${result.bake.propertiesBaked} propert(y/ies) '
-          '(${result.bake.totalLoops} loop(s))',
-        );
-      }
-      if (result.propertyBake.propertiesBaked > 0) {
-        parts.add(
-          'baked ${result.propertyBake.propertiesBaked} property '
-          'expression(s)',
-        );
-      }
-      if (result.autoOrient.layersBaked > 0) {
-        parts.add(
-          'baked auto-orient on ${result.autoOrient.layersBaked} layer(s)',
-        );
-      }
-      if (result.colorEffects.effectsBaked > 0) {
-        parts.add(
-          'baked ${result.colorEffects.effectsBaked} Fill/Tint effect(s) '
-          'into the colors they change',
-        );
-      }
-      if (result.effects.changed) {
-        parts.add('removed ${_effectsSummary(result.effects)}');
-      }
-      if (result.timeRemapGaps.layersExtended > 0) {
-        parts.add(
-          'extended ${result.timeRemapGaps.layersExtended} layer(s) to '
-          'cover their time-remapped cycle',
-        );
-      }
-      for (final line in _matteRepairs(result.mattes)) {
-        parts.add('fixed $line');
-      }
-      print('$path: ${parts.join(', ')}.');
-    }
-
-    // Printed regardless of whether anything was actually changed above --
-    // these are all diagnostics fix() never touches (see SanitizeResult's
-    // docs on why each is report-only), so a file with nothing else to fix
-    // can still have one of these worth a human looking at.
-    for (final expr in result.propertyBake.skippedExpressions.toSet()) {
-      print('  ! skipped unsupported expression: $expr');
-    }
-    for (final layer in result.autoOrient.skippedLayers) {
-      print('  ! skipped auto-orient: $layer');
-    }
-    for (final effect in result.colorEffects.skippedEffects) {
-      print("  ! removed Fill/Tint effect lottie can't draw: $effect");
-    }
-    for (final layer in result.timeRemapGaps.skippedLayers) {
-      print('  ! skipped time-remap gap: $layer');
-    }
-    if (result.mattes.lumaMattesLeft > 0) {
-      print(
-        '  ! left ${result.mattes.lumaMattesLeft} luma matte(s) lottie '
-        'can\'t draw',
-      );
-    }
-    for (final warning in result.sanitize.layersMissingTransform) {
-      print('  ! layer missing "ks" (transform), may still crash: $warning');
-    }
-    for (final problem in result.sanitize.compositionSettingsProblems) {
-      print('  ! composition setting lottie cannot play: $problem');
+    final file = _read(path);
+    if (file == null) continue;
+    final results = {
+      for (final animation in file.animations)
+        animation: fix(animation.doc, options: options),
+    };
+    final changed = {
+      for (final MapEntry(:key, :value) in results.entries)
+        if (value.changed) key,
+    };
+    if (changed.isNotEmpty) File(path).writeAsBytesSync(file.write(changed));
+    for (final MapEntry(:key, :value) in results.entries) {
+      _printFix(_label(path, key), value);
     }
   }
 }
+
+void _printFix(String label, FixResult result) {
+  if (!result.changed) {
+    print('$label: nothing to fix.');
+  } else {
+    final parts = <String>[];
+    if (result.sanitize.audioLayersRemoved > 0) {
+      parts.add('removed ${result.sanitize.audioLayersRemoved} audio layer(s)');
+    }
+    if (result.sanitize.emptyPrecompsRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.emptyPrecompsRemoved} empty precomp(s)',
+      );
+    }
+    if (result.sanitize.unreferencedAssetsRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.unreferencedAssetsRemoved} '
+        'unreferenced asset(s)',
+      );
+    }
+    if (result.sanitize.precompLayersWithBadRefRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.precompLayersWithBadRefRemoved} '
+        'precomp layer(s) with an unresolvable refId',
+      );
+    }
+    if (result.sanitize.textLayersMissingDataRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.textLayersMissingDataRemoved} text '
+        'layer(s) missing document data',
+      );
+    }
+    if (result.sanitize.assetsMissingIdRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.assetsMissingIdRemoved} asset(s) with '
+        'no usable id',
+      );
+    }
+    if (result.sanitize.maskEntriesRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.maskEntriesRemoved} malformed mask '
+        'entrie(s)',
+      );
+    }
+    if (result.sanitize.malformedShapeContentRemoved > 0) {
+      parts.add(
+        'removed ${result.sanitize.malformedShapeContentRemoved} '
+        'malformed shape item(s)',
+      );
+    }
+    if (result.sanitize.invalidStrokeCapsOrJoinsFixed > 0) {
+      parts.add(
+        'fixed ${result.sanitize.invalidStrokeCapsOrJoinsFixed} stroke(s) '
+        'with an out-of-range cap/join value',
+      );
+    }
+    if (result.sanitize.keyframesWithoutEndValueFixed > 0) {
+      parts.add(
+        'held ${result.sanitize.keyframesWithoutEndValueFixed} '
+        'keyframe(s) missing an end value',
+      );
+    }
+    for (final line in [
+      ..._sanitizeRepairs(result.sanitize),
+      ..._sanitizeRenderRepairs(result.sanitize),
+    ]) {
+      parts.add('fixed $line');
+    }
+    if (result.bake.propertiesBaked > 0) {
+      parts.add(
+        'baked ${result.bake.propertiesBaked} propert(y/ies) '
+        '(${result.bake.totalLoops} loop(s))',
+      );
+    }
+    if (result.propertyBake.propertiesBaked > 0) {
+      parts.add(
+        'baked ${result.propertyBake.propertiesBaked} property '
+        'expression(s)',
+      );
+    }
+    if (result.autoOrient.layersBaked > 0) {
+      parts.add(
+        'baked auto-orient on ${result.autoOrient.layersBaked} layer(s)',
+      );
+    }
+    if (result.colorEffects.effectsBaked > 0) {
+      parts.add(
+        'baked ${result.colorEffects.effectsBaked} Fill/Tint effect(s) '
+        'into the colors they change',
+      );
+    }
+    if (result.effects.changed) {
+      parts.add('removed ${_effectsSummary(result.effects)}');
+    }
+    if (result.timeRemapGaps.layersExtended > 0) {
+      parts.add(
+        'extended ${result.timeRemapGaps.layersExtended} layer(s) to '
+        'cover their time-remapped cycle',
+      );
+    }
+    for (final line in _matteRepairs(result.mattes)) {
+      parts.add('fixed $line');
+    }
+    print('$label: ${parts.join(', ')}.');
+  }
+
+  // Printed regardless of whether anything was actually changed above --
+  // these are all diagnostics fix() never touches (see SanitizeResult's
+  // docs on why each is report-only), so a file with nothing else to fix
+  // can still have one of these worth a human looking at.
+  for (final expr in result.propertyBake.skippedExpressions.toSet()) {
+    print('  ! skipped unsupported expression: ${_oneLine(expr)}');
+  }
+  for (final layer in result.autoOrient.skippedLayers) {
+    print('  ! skipped auto-orient: $layer');
+  }
+  for (final effect in result.colorEffects.skippedEffects) {
+    print("  ! removed Fill/Tint effect lottie can't draw: $effect");
+  }
+  for (final layer in result.timeRemapGaps.skippedLayers) {
+    print('  ! skipped time-remap gap: $layer');
+  }
+  if (result.mattes.lumaMattesLeft > 0) {
+    print(
+      '  ! left ${result.mattes.lumaMattesLeft} luma matte(s) lottie '
+      'can\'t draw',
+    );
+  }
+  for (final warning in result.sanitize.layersMissingTransform) {
+    print('  ! layer missing "ks" (transform), may still crash: $warning');
+  }
+  for (final problem in result.sanitize.compositionSettingsProblems) {
+    print('  ! composition setting lottie cannot play: $problem');
+  }
+}
+
+/// The Lottie file at [path], or `null` once it's reported why it can't
+/// be read.
+LottieFile? _read(String path) {
+  try {
+    return LottieFile.read(File(path).readAsBytesSync());
+  } on FileSystemException catch (error) {
+    stderr.writeln('$path: ${error.osError?.message ?? error.message}');
+  } on FormatException catch (error) {
+    stderr.writeln('$path: not a Lottie file: ${error.message}');
+  }
+  exitCode = 1;
+  return null;
+}
+
+/// [text] on one line: an expression's lines run together.
+String _oneLine(String text) => text.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+/// [path], and in an archive, the animation's path in it.
+String _label(String path, LottieFileAnimation animation) =>
+    animation.path == null ? path : '$path (${animation.path})';
 
 /// One phrase per kind of in-place repair [sanitize] made (or would make),
 /// e.g. "2 shape path(s) with missing tangents" — the same wording for

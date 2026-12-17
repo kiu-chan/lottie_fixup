@@ -48,6 +48,15 @@
   fails, the animation loads as `lottie` alone would load it, and the error
   is printed in debug builds. Adds a dependency on `archive`, which
   `lottie` already depends on.
+- **The CLI reads `.lottie` and `.tgs` files too.** `diagnose` and `fix`
+  take a dotLottie (or any zip) archive, report on and fix every animation
+  in it, each named by its path in the archive, and write the archive back
+  with its other files as they were: images, fonts, audio, themes, state
+  machines. A Telegram sticker is written back gzipped. A file with nothing
+  to fix isn't rewritten. A file the CLI can't read (not JSON, a broken
+  archive, an archive with no animation) is reported and skipped, with exit
+  code 1, where the CLI used to stop with a stack trace. An expression it
+  leaves is printed on one line.
 - **Fixed many more crashes on malformed files**, each confirmed by loading
   the file with `lottie` 3.8.2, all in `sanitizeCrashingLayers` (and so
   `fix`, `fixupLottieDecoder` and the CLI):

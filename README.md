@@ -233,6 +233,12 @@ dart run lottie_fixup diagnose assets/animations/*.json   # report only, no chan
 dart run lottie_fixup fix assets/animations/*.json        # fix in place
 ```
 
+It takes `.json`, `.lottie` and `.tgs` files alike. In a dotLottie archive
+it fixes every animation and writes the archive back with its other files
+(images, fonts, themes, state machines) as they were; a Telegram sticker
+is written back gzipped. A file it can't read is reported, the others are
+still fixed, and the exit code is 1.
+
 It can't be installed with `dart pub global activate`: the package depends on
 the Flutter SDK (for `fixupLottieDecoder`), and pub doesn't run global
 executables from such packages.
