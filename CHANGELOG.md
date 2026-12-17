@@ -28,9 +28,10 @@
     now stays — named in `effect('Name')`, or after the layer's Effects
     group (`('ADBE Effect Parade')`, or `(4)` as RubberHose reads it), by
     name or match name; every effect stays once one is read another way —
-    and the CLI lists what it kept. One that mustn't be drawn (disabled, or
-    a Fill or Tint already baked into the colors) stays as a disabled group
-    of its values, which no player draws. On 170 public Lottie files from
+    listed in the new `EffectStripResult.keptEffectNames`, and by the CLI.
+    One that mustn't be drawn (disabled, or a Fill or Tint already baked
+    into the colors) stays as a disabled group of its values, which no
+    player draws (`effectsKeptAsValues`). On 170 public Lottie files from
     GitHub, 38 were affected: 24 drew nothing in lottie-web once fixed, and
     the rest lost motion. All 38 draw again, 22 exactly as their originals
     do, and `lottie` draws them as before.
@@ -331,17 +332,20 @@
   every layer the precomp shows, in a copy of the precomp when another
   layer shows it too, and the drop shadows they cast.
   An effect is baked only when the colors come out as After Effects draws
-  them; the others are listed in `skippedEffects` and removed as before: a
+  them; the others are listed in `skippedEffects` and removed as before,
+  unless an expression left in the file reads them: a
   Fill that fills a mask, a Tint over colors that aren't gray (After
   Effects, lottie-web and Skia each weigh red, green and blue differently
   into the brightness it maps) or with animated values, an effect after
   another one `lottie` can't draw, an image, and a few rarer cases.
 - **`stripUnsupportedEffects` removes a disabled Gaussian Blur or Drop
   Shadow** (`"en": 0`, which Bodymovin writes when it exports hidden data):
-  After Effects doesn't draw it, but `lottie` did.
-- All new `SanitizeResult` fields have defaults, so existing constructor
-  calls keep compiling, as do `FixResult` and `Diagnosis` without `mattes`
-  or `colorEffects`. The CLI reports each of them.
+  After Effects doesn't draw it, but `lottie` did. One an expression left
+  in the file reads stays as a disabled group of its values.
+- All new `SanitizeResult` and `EffectStripResult` fields have defaults,
+  so existing constructor calls keep compiling, as do `FixResult` and
+  `Diagnosis` without `mattes` or `colorEffects`. The CLI reports each of
+  them.
 - `closeTimeRemapGaps` reads a time remap's last value in legacy keyframes,
   where it's only the previous keyframe's `e`.
 - `fix` threw on a file without an end frame (`op`).
