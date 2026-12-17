@@ -449,6 +449,34 @@ void main() {
       _drawAt(composition, 0.5);
     });
 
+    test('loads the images of a dotLottie 2', () async {
+      // dotLottie 2 keeps images in i/ and leaves u empty.
+      final animation = broken()
+        ..['assets'] = [
+          {'id': 'image_0', 'w': 1, 'h': 1, 'u': '', 'p': 'img_0.png', 'e': 0},
+        ];
+      (animation['layers'] as List).removeAt(0);
+      final json = utf8.encode(jsonEncode(animation));
+      final manifest = utf8.encode('{"version":"2","animations":[{"id":"a"}]}');
+      final bytes = ZipEncoder().encode(
+        Archive()
+          ..addFile(ArchiveFile('manifest.json', manifest.length, manifest))
+          ..addFile(ArchiveFile('a/a.json', json.length, json))
+          ..addFile(ArchiveFile('i/img_0.png', png.length, png)),
+      );
+      final unfixed = await LottieComposition.decodeZip(bytes);
+      expect(
+        unfixed!.images['image_0']!.loadedImage,
+        isNull,
+        reason: "lottie alone doesn't find the image",
+      );
+
+      final composition = await fixupLottieDecoder(bytes);
+
+      expect(composition!.images['image_0']!.loadedImage, isNotNull);
+      _drawAt(composition, 0.5);
+    });
+
     test('fixes a gzipped Telegram sticker', () async {
       final animation = broken()..['assets'] = <dynamic>[];
       (animation['layers'] as List).removeLast();

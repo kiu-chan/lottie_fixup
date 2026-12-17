@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:lottie_fixup/lottie_fixup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -917,6 +919,141 @@ void main() {
       expect(
         (anchorK.last['s'] as List).first,
         (rotationK.last['s'] as List).first,
+      );
+    });
+
+    test('a chained \$bm_rt = \$bm_rt = … assignment bakes', () {
+      final layer = _layer('thumb', {
+        'r': {
+          'a': 0,
+          'k': 0,
+          // What Bodymovin writes when an expression it already converted
+          // is exported again.
+          'x': 'var \$bm_rt;\nvar \$bm_rt;\n\$bm_rt = \$bm_rt = wiggle(4, 4);',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      expect(result.propertiesBaked, 1);
+      final r = layer['ks']!['r'] as Map<String, dynamic>;
+      expect(r.containsKey('x'), isFalse);
+      final values = [
+        for (final kf in (r['k'] as List).cast<Map<String, dynamic>>())
+          (kf['s'] as List).single as num,
+      ];
+      expect(values, hasLength(61));
+      expect(values, everyElement(inInclusiveRange(-4, 4)));
+      expect(values.toSet().length, greaterThan(1));
+    });
+
+    test('a chained cross-layer reference still copies keyframes exactly', () {
+      final driver = _layer('Driver', {
+        'p': {
+          'a': 1,
+          'k': [
+            {
+              'i': {'x': 0.667, 'y': 1},
+              'o': {'x': 0.333, 'y': 0},
+              't': 0,
+              's': [60, 60, 0],
+            },
+            {
+              't': 30,
+              's': [140, 140, 0],
+            },
+          ],
+        },
+      });
+      final follower = _layer('Follower', {
+        'p': {
+          'a': 0,
+          'k': [60, 60, 0],
+          'x':
+              'var \$bm_rt;\nvar \$bm_rt;\n'
+              "\$bm_rt = \$bm_rt = thisComp.layer('Driver').transform.position;",
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [driver, follower],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      expect(follower['ks']!['p']!['k'], driver['ks']!['p']!['k']);
+    });
+
+    test('a chained assignment gives each variable the value, and one var '
+        'declares several variables', () {
+      final layer = _layer('box', {
+        'r': {
+          'a': 0,
+          'k': 0,
+          'x':
+              'var \$bm_rt;\n'
+              'var a = 2, b, c;\n'
+              'b = c = time * a;\n'
+              '\$bm_rt = b + c;',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      final k = ((layer['ks']!['r'] as Map)['k'] as List)
+          .cast<Map<String, dynamic>>();
+      expect((k.first['s'] as List).single, 0);
+      expect((k.last['s'] as List).single, closeTo(8, 1e-9)); // 2 * (2s * 2)
+    });
+
+    test('the var Bodymovin declares all of an expression\'s variables in '
+        'is read', () {
+      // As Bodymovin exports `veloc = 15; amplitude = 65; decay = 4;
+      // amplitude * Math.sin(veloc * time) / Math.exp(decay * time)`.
+      final layer = _layer('bell', {
+        'r': {
+          'a': 0,
+          'k': 0,
+          'x':
+              'var \$bm_rt;\n'
+              'var veloc, amplitude, decay;\n'
+              'veloc = 15;\n'
+              'amplitude = 65;\n'
+              'decay = 4;\n'
+              '\$bm_rt = div(mul(amplitude, Math.sin(mul(veloc, time))), '
+              'Math.exp(mul(decay, time)));',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      expect(result.propertiesBaked, 1);
+      final k = ((layer['ks']!['r'] as Map)['k'] as List)
+          .cast<Map<String, dynamic>>();
+      final at3 = k.firstWhere((kf) => kf['t'] == 3);
+      expect(
+        (at3['s'] as List).single,
+        closeTo(65 * math.sin(15 * 0.1) / math.exp(4 * 0.1), 1e-9),
       );
     });
   });

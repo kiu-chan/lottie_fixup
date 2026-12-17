@@ -125,7 +125,8 @@ and text it misreads.
   same as After Effects — the original curve, easing and holds included, is
   only available through `value`/`valueAtTime()`): continuous `time`-based
   motion (e.g. `time * 180` for constant rotation), `if`/`else` branching with comparisons/booleans, local
-  `var` bindings, cross-layer links
+  `var` bindings (`var a, b = 2;` included) and chained assignments
+  (`a = b = 0`), cross-layer links
   (`thisComp.layer('Name').transform.position`, across all transform
   properties including `skew`/`skewAxis`, copied exactly when that's the
   whole expression on a never-animated property, sampled when combined with
@@ -206,7 +207,8 @@ Lottie.asset('assets/character.json', decoder: fixupLottieDecoder)
 ```
 
 It reads plain JSON, dotLottie (`.lottie`) archives, whose images and fonts
-still load from the archive, and Telegram stickers (`.tgs`). Safe to apply
+still load from the archive (a dotLottie 2's images too, which `lottie`
+alone leaves blank), and Telegram stickers (`.tgs`). Safe to apply
 unconditionally, even to files already fixed ahead of time — `fix` is a
 no-op when there's nothing left to do — and if fixing a file ever fails, it
 loads as `lottie` alone would load it. This adds a JSON
@@ -234,9 +236,10 @@ dart run lottie_fixup fix assets/animations/*.json        # fix in place
 ```
 
 It takes `.json`, `.lottie` and `.tgs` files alike. In a dotLottie archive
-it fixes every animation and writes the archive back with its other files
-(images, fonts, themes, state machines) as they were; a Telegram sticker
-is written back gzipped. A file it can't read is reported, the others are
+it fixes every animation, points each image `lottie` can't find (a
+dotLottie 2 keeps them in its `i/` folder) at its file, and writes the
+archive back with its other files (images, fonts, themes, state machines)
+as they were; a Telegram sticker is written back gzipped. A file it can't read is reported, the others are
 still fixed, and the exit code is 1.
 
 It can't be installed with `dart pub global activate`: the package depends on

@@ -239,6 +239,43 @@ void main() {
       expect(composition.images['image_0']!.loadedImage, isNotNull);
     });
 
+    test('points the images of a dotLottie 2 at their files', () async {
+      final animation = _animation()
+        ..['assets'] = [
+          {'id': 'image_0', 'w': 1, 'h': 1, 'u': '', 'p': 'img_0.png', 'e': 0},
+        ];
+      (animation['layers'] as List).add({
+        'ty': 2,
+        'ind': 2,
+        'refId': 'image_0',
+        'ip': 0,
+        'op': 30,
+        'st': 0,
+        'ks': <String, dynamic>{},
+      });
+      final file = LottieFile.read(
+        _zip([
+          ('manifest.json', _json({'version': '2'})),
+          ('a/a.json', _json(animation)),
+          ('i/img_0.png', _png),
+        ]),
+      );
+      final read = file.animations.single;
+
+      expect(file.locateImages(read, apply: false), 1);
+      expect(file.locateImages(read), 1);
+      expect(file.locateImages(read), 0, reason: 'already pointed');
+      final composition = await LottieComposition.decodeZip(file.write({read}));
+
+      expect(composition!.images['image_0']!.loadedImage, isNotNull);
+    });
+
+    test('points no image of a file that is not an archive', () {
+      final file = LottieFile.read(_json(_animation()));
+
+      expect(file.locateImages(file.animations.single), 0);
+    });
+
     test('throws a FormatException for a file it cannot read', () {
       void expectUnreadable(List<int> bytes, String message) => expect(
         () => LottieFile.read(bytes),

@@ -10,6 +10,8 @@ import 'dart:convert';
 
 import 'package:archive/archive.dart';
 
+import 'archive_images.dart';
+
 /// The formats a Lottie file comes in.
 enum LottieFileFormat {
   /// A Lottie animation as JSON.
@@ -104,6 +106,19 @@ class LottieFile {
   final List<LottieFileAnimation> animations;
 
   final Archive? _archive;
+
+  /// Points the images of [animation] that `lottie` won't find in this
+  /// archive at their files in it (see [locateArchiveImages]), and returns
+  /// how many it pointed, or with [apply] false would point. Always 0 for
+  /// a file that isn't an archive.
+  int locateImages(LottieFileAnimation animation, {bool apply = true}) {
+    final archive = _archive;
+    if (archive == null) return 0;
+    return locateArchiveImages(animation.doc, [
+      for (final file in archive.files)
+        if (file.isFile) file.name,
+    ], apply: apply);
+  }
 
   /// The file's bytes, in its own format, with the animations in [changed]
   /// as their [LottieFileAnimation.doc] is now; in an archive, every other

@@ -21,8 +21,9 @@ Usage:
             auto-orient into plain rotation keyframes, bakes Fill and Tint
             effects into the colors they change, removes layer effects
             lottie ignores, extends layers that blink out once per
-            time-remapped loop, and rewrites track mattes (After Effects
-            2023 matte layers, luma mattes) into ones lottie draws.
+            time-remapped loop, rewrites track mattes (After Effects 2023
+            matte layers, luma mattes) into ones lottie draws, and points
+            the images of a .lottie at their files in it.
 
 Flags (each opts out of one approximation/judgment call in expression
 baking; see BakeOptions in the library docs for details on each):
@@ -99,13 +100,18 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
       _printDiagnosis(
         _label(path, animation),
         diagnose(animation.json, animation.doc, options: options),
+        imagesToLocate: file.locateImages(animation, apply: false),
       );
     }
   }
 }
 
-void _printDiagnosis(String label, Diagnosis report) {
-  if (!report.hasIssues) {
+void _printDiagnosis(
+  String label,
+  Diagnosis report, {
+  required int imagesToLocate,
+}) {
+  if (!report.hasIssues && imagesToLocate == 0) {
     print('$label: no issues detected.');
     return;
   }
@@ -202,6 +208,12 @@ void _printDiagnosis(String label, Diagnosis report) {
   for (final line in _matteRepairs(report.mattes)) {
     print('  - $line that lottie draws wrong');
   }
+  if (imagesToLocate > 0) {
+    print(
+      "  - $imagesToLocate image(s) lottie can't find in the archive "
+      '(not drawn)',
+    );
+  }
   if (report.mattes.lumaMattesLeft > 0) {
     print(
       '  ! ${report.mattes.lumaMattesLeft} luma matte(s) will be left '
@@ -234,21 +246,28 @@ void _runFix(List<String> paths, BakeOptions options) {
     if (file == null) continue;
     final results = {
       for (final animation in file.animations)
-        animation: fix(animation.doc, options: options),
+        animation: (
+          fix: fix(animation.doc, options: options),
+          imagesLocated: file.locateImages(animation),
+        ),
     };
     final changed = {
       for (final MapEntry(:key, :value) in results.entries)
-        if (value.changed) key,
+        if (value.fix.changed || value.imagesLocated > 0) key,
     };
     if (changed.isNotEmpty) File(path).writeAsBytesSync(file.write(changed));
     for (final MapEntry(:key, :value) in results.entries) {
-      _printFix(_label(path, key), value);
+      _printFix(
+        _label(path, key),
+        value.fix,
+        imagesLocated: value.imagesLocated,
+      );
     }
   }
 }
 
-void _printFix(String label, FixResult result) {
-  if (!result.changed) {
+void _printFix(String label, FixResult result, {required int imagesLocated}) {
+  if (!result.changed && imagesLocated == 0) {
     print('$label: nothing to fix.');
   } else {
     final parts = <String>[];
@@ -348,6 +367,9 @@ void _printFix(String label, FixResult result) {
     }
     for (final line in _matteRepairs(result.mattes)) {
       parts.add('fixed $line');
+    }
+    if (imagesLocated > 0) {
+      parts.add('pointed $imagesLocated image(s) at their file in the archive');
     }
     print('$label: ${parts.join(', ')}.');
   }

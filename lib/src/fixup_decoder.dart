@@ -4,6 +4,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lottie/lottie.dart';
 
+import 'archive_images.dart';
 import 'bake_options.dart';
 import 'fix.dart';
 
@@ -22,7 +23,9 @@ import 'fix.dart';
 /// It reads what `lottie`'s own decoder reads — plain JSON, and a dotLottie
 /// or zip archive (`.lottie`), whose images and fonts still load from the
 /// archive — plus a gzipped Telegram sticker (`.tgs`), with no need for
-/// `LottieComposition.decodeGZip`.
+/// `LottieComposition.decodeGZip`. It also loads the images of a
+/// dotLottie 2, which `lottie` looks for outside the archive's `i/` folder
+/// and doesn't find (see [locateArchiveImages]).
 ///
 /// Safe on files that are already clean: [fix] is a no-op when there's
 /// nothing left to fix, so this can be applied unconditionally to every
@@ -58,12 +61,18 @@ Future<LottieComposition?> decodeFixed(
   FixResult Function(Map<String, dynamic> doc, {BakeOptions options}) fixer =
       fix,
 }) async {
-  List<int> fixedJson(List<int> json) {
+  List<int> fixedJson(List<int> json, {List<ArchiveFile>? archive}) {
     final doc = jsonDecode(utf8.decode(json));
     if (doc is! Map<String, dynamic>) {
       throw const FormatException('not a Lottie animation');
     }
     fixer(doc, options: options);
+    if (archive != null) {
+      locateArchiveImages(doc, [
+        for (final file in archive)
+          if (file.isFile) file.name,
+      ]);
+    }
     return utf8.encode(jsonEncode(doc));
   }
 
@@ -74,7 +83,7 @@ Future<LottieComposition?> decodeFixed(
         filePicker: (files) {
           final file = _animationIn(files);
           if (file == null) return null;
-          final json = fixedJson(file.content);
+          final json = fixedJson(file.content, archive: files);
           return ArchiveFile(file.name, json.length, json);
         },
       );

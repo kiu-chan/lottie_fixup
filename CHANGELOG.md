@@ -31,6 +31,10 @@
   Effects: a number added to or subtracted from an array changes only its
   first element (it used to change every element), arrays of different
   lengths combine element by element, and `%` keeps the dividend's sign.
+  Two statements Bodymovin writes are now read too: the one
+  `var a, b, c;` it declares an expression's variables in, and the chained
+  `$bm_rt = $bm_rt = wiggle(4, 4);` it writes when it converts an
+  expression it had already converted.
 - **Samples the value an expression builds on the way After Effects plays
   it**: an expression's `value` on a keyframed property, and another
   layer's property it reads, now follow hold keyframes, bezier easing (per
@@ -48,6 +52,14 @@
   fails, the animation loads as `lottie` alone would load it, and the error
   is printed in debug builds. Adds a dependency on `archive`, which
   `lottie` already depends on.
+- **Shows the images of a dotLottie 2.** A dotLottie 2 keeps an
+  animation's images in the archive's `i/` folder and leaves their `u`
+  folder empty, so `lottie` looked for them at the archive's root, found
+  nothing and left the image layers blank. `fixupLottieDecoder` now points
+  each image `lottie` can't find at its file in the archive, found the way
+  dotLottie's own player finds it. The CLI reports these images with
+  `diagnose` and points them with `fix`, in the archive it writes back, so
+  the fixed file shows its images in `lottie` without the decoder.
 - **The CLI reads `.lottie` and `.tgs` files too.** `diagnose` and `fix`
   take a dotLottie (or any zip) archive, report on and fix every animation
   in it, each named by its path in the archive, and write the archive back

@@ -22,7 +22,10 @@
 /// user-defined functions — just enough grammar to cover the statement
 /// sequences Bodymovin emits after its own `var $bm_rt; ...; $bm_rt = <expr>;`
 /// boilerplate, including any control-flow/helper statements that precede the
-/// final assignment (e.g. `posterizeTime(6);`).
+/// final assignment (e.g. `posterizeTime(6);`), the single `var a, b, c;` it
+/// declares an expression's variables in, and the chained
+/// `$bm_rt = $bm_rt = <expr>;` it writes when an expression it already
+/// converted is exported again.
 library;
 
 import 'dart:math';
@@ -127,10 +130,12 @@ class VarDeclStmt extends StmtNode {
   final ExprNode? init;
 }
 
-/// `name = <value>;` — reassignment of a local variable or `$bm_rt`.
+/// `name = <value>;` — reassignment of a local variable or `$bm_rt`. A
+/// chained `a = b = <value>;` is one statement that gives each of [names]
+/// the value.
 class AssignStmt extends StmtNode {
-  AssignStmt(this.name, this.value);
-  final String name;
+  AssignStmt(this.names, this.value);
+  final List<String> names;
   final ExprNode value;
 }
 
@@ -226,10 +231,10 @@ const _reservedWords = {'var', 'if', 'else'};
 //
 // program    := statement*
 // statement  := varDecl | ifStmt | block | assign | exprStmt
-// varDecl    := 'var' ident ('=' expr)? ';'?
+// varDecl    := 'var' ident ('=' expr)? (',' ident ('=' expr)?)* ';'?
 // ifStmt     := 'if' '(' expr ')' (block | statement) ('else' (block | statement))?
 // block      := '{' statement* '}'
-// assign     := ident '=' expr ';'?
+// assign     := (ident '=')+ expr ';'?
 // exprStmt   := expr ';'?
 //
 // expr       := ternary
@@ -254,7 +259,7 @@ class _Parser {
   List<StmtNode> parseProgram() {
     final stmts = <StmtNode>[];
     while (_current.type != 'end') {
-      stmts.add(_statement());
+      stmts.addAll(_statement());
     }
     return stmts;
   }
@@ -276,21 +281,36 @@ class _Parser {
   bool _isKeyword(String text) =>
       _current.type == 'ident' && _current.text == text;
 
+  /// Whether the current token is a variable name followed by `=` (not
+  /// `==`, which is a token of its own): the start of an assignment.
+  bool get _atAssignment =>
+      _current.type == 'ident' &&
+      !_reservedWords.contains(_current.text) &&
+      _tokens[_pos + 1].type == 'punct' &&
+      _tokens[_pos + 1].text == '=';
+
   void _consumeOptionalSemi() {
     if (_isPunct(';')) _pos++;
   }
 
-  StmtNode _statement() {
+  /// One statement, as the nodes it runs as: a `var` that declares several
+  /// variables is one [VarDeclStmt] for each.
+  List<StmtNode> _statement() {
     if (_isKeyword('var')) {
       _pos++;
-      final name = _expect('ident').text;
-      ExprNode? init;
-      if (_isPunct('=')) {
-        _pos++;
-        init = _expr();
-      }
+      final decls = <StmtNode>[];
+      do {
+        if (decls.isNotEmpty) _pos++; // the ','
+        final name = _expect('ident').text;
+        ExprNode? init;
+        if (_isPunct('=')) {
+          _pos++;
+          init = _expr();
+        }
+        decls.add(VarDeclStmt(name, init));
+      } while (_isPunct(','));
       _consumeOptionalSemi();
-      return VarDeclStmt(name, init);
+      return decls;
     }
     if (_isKeyword('if')) {
       _pos++;
@@ -303,31 +323,29 @@ class _Parser {
         _pos++;
         elseBranch = _blockOrSingle();
       }
-      return IfStmt(cond, thenBranch, elseBranch);
+      return [IfStmt(cond, thenBranch, elseBranch)];
     }
     if (_isPunct('{')) {
-      return GroupStmt(_block());
+      return [GroupStmt(_block())];
     }
-    if (_current.type == 'ident' && !_reservedWords.contains(_current.text)) {
-      final savedPos = _pos;
-      final name = _current.text;
-      _pos++;
-      if (_isPunct('=')) {
-        _pos++;
-        final value = _expr();
-        _consumeOptionalSemi();
-        return AssignStmt(name, value);
+    if (_atAssignment) {
+      final names = <String>[];
+      while (_atAssignment) {
+        names.add(_current.text);
+        _pos += 2; // the name and its '='
       }
-      _pos = savedPos;
+      final value = _expr();
+      _consumeOptionalSemi();
+      return [AssignStmt(names, value)];
     }
     final expr = _expr();
     _consumeOptionalSemi();
-    return ExprStmt(expr);
+    return [ExprStmt(expr)];
   }
 
   List<StmtNode> _blockOrSingle() {
     if (_isPunct('{')) return _block();
-    return [_statement()];
+    return _statement();
   }
 
   List<StmtNode> _block() {
@@ -337,7 +355,7 @@ class _Parser {
       if (_current.type == 'end') {
         throw ExpressionEvalError('unterminated block');
       }
-      stmts.add(_statement());
+      stmts.addAll(_statement());
     }
     _pos++; // consume '}'
     return stmts;
@@ -1334,7 +1352,9 @@ dynamic runProgram(List<StmtNode> program, EvalContext ctx) {
           }
         case AssignStmt a:
           final value = _force(_eval(a.value, ctx, vars), ctx);
-          vars[a.name] = value;
+          for (final name in a.names) {
+            vars[name] = value;
+          }
           lastValue = value;
         case ExprStmt e:
           lastValue = _force(_eval(e.expr, ctx, vars), ctx);
