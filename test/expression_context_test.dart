@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:lottie_fixup/src/property_sampler.dart';
 
 /// A layer whose [key] transform property (`'o'` by default) holds
 /// [expression], on a value of [value].
@@ -30,14 +31,14 @@ Map<String, dynamic> _doc(List layers, {List assets = const []}) => {
   'assets': [...assets],
 };
 
-/// The values [layer]'s [key] property was baked to, frame by frame.
+/// The values [layer]'s [key] property was baked to, frame by frame over
+/// the comp's 60 frames.
 List<Object?> _baked(Map<String, dynamic> layer, [String key = 'o']) {
   final property = (layer['ks'] as Map)[key] as Map;
   expect(property, isNot(contains('x')), reason: 'not baked');
-  final keyframes = property['k'] as List;
   return [
-    for (final keyframe in keyframes)
-      switch ((keyframe as Map)['s']) {
+    for (var frame = 0; frame <= 60; frame++)
+      switch (sampleProperty(property, frame)) {
         [final num single] => single,
         final value => value,
       },

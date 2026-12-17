@@ -38,7 +38,7 @@ library;
 import 'dart:math' as math;
 
 import 'bake_loop_expressions.dart' show loopGap;
-import 'property_sampler.dart' show easedLinearly;
+import 'property_sampler.dart' show keyframesFromSamples;
 
 /// Result of baking auto-orient in one document.
 class AutoOrientBakeResult {
@@ -221,53 +221,28 @@ double _wrap(double degrees) => degrees - 360 * (degrees / 360).round();
 /// fields (e.g. `ix`): a static value if they never change, otherwise linear
 /// keyframes.
 void _writeRotation(Map<String, dynamic> prop, List<(double, double)> samples) {
-  final kept = _thin(samples);
-  final start = kept.first.$2;
-  if (kept.every((s) => (s.$2 - start).abs() <= _toleranceDegrees)) {
+  final keyframes = keyframesFromSamples([
+    for (final (t, value) in samples)
+      {
+        't': t == t.roundToDouble() ? t.round() : t,
+        's': [value],
+      },
+  ], tolerance: _toleranceDegrees);
+  double rounded(Map<String, dynamic> keyframe) {
+    final degrees = (keyframe['s'] as List).single as double;
+    return (degrees * 1000).round() / 1000;
+  }
+
+  if (keyframes.length == 1) {
     prop['a'] = 0;
-    prop['k'] = _rounded(start);
+    prop['k'] = rounded(keyframes.single);
     return;
   }
-  prop['a'] = 1;
-  prop['k'] = easedLinearly([
-    for (final (t, value) in kept)
-      <String, dynamic>{
-        't': t == t.roundToDouble() ? t.round() : t,
-        's': [_rounded(value)],
-      },
-  ]);
-}
-
-double _rounded(double degrees) => (degrees * 1000).round() / 1000;
-
-/// Drops every sample that linear interpolation between the samples kept
-/// around it already reproduces within the tolerance.
-///
-/// Single pass: from the last kept sample, tracks the range of slopes that
-/// still pass within tolerance of every sample since, and keeps a sample
-/// only once the line on to the next one falls outside that range.
-List<(double, double)> _thin(List<(double, double)> samples) {
-  if (samples.length <= 2) return samples;
-  final kept = [samples.first];
-  var (anchorTime, anchorValue) = samples.first;
-  var low = double.negativeInfinity;
-  var high = double.infinity;
-  for (var j = 1; j < samples.length; j++) {
-    final (t, value) = samples[j];
-    final slope = (value - anchorValue) / (t - anchorTime);
-    if (slope < low || slope > high) {
-      final previous = samples[j - 1];
-      kept.add(previous);
-      (anchorTime, anchorValue) = previous;
-      low = double.negativeInfinity;
-      high = double.infinity;
-    }
-    final dt = t - anchorTime;
-    low = math.max(low, (value - _toleranceDegrees - anchorValue) / dt);
-    high = math.min(high, (value + _toleranceDegrees - anchorValue) / dt);
+  for (final keyframe in keyframes) {
+    keyframe['s'] = [rounded(keyframe)];
   }
-  kept.add(samples.last);
-  return kept;
+  prop['a'] = 1;
+  prop['k'] = keyframes;
 }
 
 typedef _Vec = (double, double);

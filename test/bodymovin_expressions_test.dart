@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lottie/lottie.dart';
 import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:lottie_fixup/src/property_sampler.dart';
 
 /// Bodymovin's own boilerplate around an expression body.
 String _bodymovin(String body) => 'var \$bm_rt;\n\$bm_rt = $body;';
@@ -44,10 +45,8 @@ Map<String, dynamic> _bake(String key, dynamic k, String x) {
 }
 
 /// The baked value at [frame].
-List<num> _at(Map<String, dynamic> prop, int frame) => List<num>.from(
-  ((prop['k'] as List).firstWhere((kf) => kf['t'] == frame) as Map)['s']
-      as List,
-);
+List<num> _at(Map<String, dynamic> prop, int frame) =>
+    sampleProperty(prop, frame);
 
 void main() {
   group("Bodymovin's rewritten operators", () {

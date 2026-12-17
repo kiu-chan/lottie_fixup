@@ -148,8 +148,11 @@ and text it misreads.
   Effects' own noise/PRNG can't be reproduced bit-for-bit, but this is
   reproducible across builds and beats a frozen property). A `wiggle()`-only
   expression on a shape path wiggles each vertex independently. An
-  expression is sampled once a frame, into keyframes with linear easing
-  that every player reads, or hold keyframes where its value jumps.
+  expression is sampled once a frame, then written as only the keyframes
+  that play those samples back: one wherever the value changes speed, with
+  the linear easing every player reads (for a color, every frame it
+  changes, since `lottie` blends colors in linear light), a hold keyframe
+  where it jumps, and a static value when it never changes.
 - **Bakes auto-orient exactly** — `lottie` orients an auto-oriented layer
   (`"ao": 1`) from where it is a frame before and after, so it only
   approximates the motion path's tangent, and a layer that pauses mid-path

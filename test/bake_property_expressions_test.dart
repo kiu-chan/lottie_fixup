@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:lottie_fixup/src/property_sampler.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> _layer(String name, Map<String, dynamic> ks, {int? ind}) {
@@ -72,15 +73,21 @@ Map<String, dynamic> _square(num size) => {
   'c': true,
 };
 
-/// Every baked value of [prop], by frame.
+/// The value [prop] was baked to at each frame up to 60.
 Map<num, List<num>> _bakedValues(Map<String, dynamic> prop) => {
-  for (final kf in (prop['k'] as List).cast<Map<String, dynamic>>())
-    kf['t'] as num: (kf['s'] as List).cast<num>(),
+  for (var frame = 0; frame <= 60; frame++) frame: sampleProperty(prop, frame),
 };
+
+/// The frames [prop] was baked to keyframes at.
+List<num> _keyframeTimes(Map<String, dynamic> prop) => [
+  for (final kf in (prop['k'] as List).cast<Map<String, dynamic>>())
+    kf['t'] as num,
+];
 
 void main() {
   group('bakePropertyExpressions', () {
-    test('continuous time-based rotation is sampled every frame', () {
+    test('continuous time-based rotation bakes into the keyframes that play '
+        'it', () {
       final layer = _layer('spin box', {
         'r': {'a': 0, 'k': 0, 'x': 'var \$bm_rt;\n\$bm_rt = time * 180;'},
       });
@@ -98,9 +105,10 @@ void main() {
       expect(r.containsKey('x'), isFalse);
       expect(r['a'], 1);
       final k = (r['k'] as List).cast<Map<String, dynamic>>();
-      expect(k.length, 61); // one keyframe per frame, 0..60 inclusive
-      // Linear easing on every keyframe but the last: lottie-web stops
-      // drawing at a keyframe without it.
+      // Sampled every frame, but turning at a constant rate needs only a
+      // keyframe at each end. Linear easing on every keyframe but the last:
+      // lottie-web stops drawing at a keyframe without it.
+      expect(k, hasLength(2));
       expect(k.first, {
         't': 0,
         's': [0],
@@ -110,6 +118,9 @@ void main() {
       expect(k.last.keys, unorderedEquals(['t', 's']));
       expect(k.last['t'], 60);
       expect((k.last['s'] as List).first, closeTo(360, 1e-9)); // 2s * 180/s
+      _bakedValues(r).forEach((frame, value) {
+        expect(value.single, closeTo(frame * 6, 1e-9));
+      });
     });
 
     test('a bare cross-layer transform reference copies keyframes exactly', () {
@@ -271,19 +282,18 @@ void main() {
       expect(result.propertiesBaked, 1);
       final p = layer['ks']!['p'] as Map<String, dynamic>;
       expect(p['a'], 1);
-      final k = (p['k'] as List).cast<Map<String, dynamic>>();
-      expect(k.length, 61);
-      for (final kf in k) {
-        final s = (kf['s'] as List).cast<num>();
+      // Straight from one random knot to the next, half a second apart: a
+      // keyframe at each knot plays it.
+      expect(_keyframeTimes(p), [0, 15, 30, 45, 60]);
+      final values = _bakedValues(p).values;
+      for (final s in values) {
         expect(s.length, 3);
         expect(s[0], inInclusiveRange(60, 140));
         expect(s[1], inInclusiveRange(60, 140));
         expect(s[2], inInclusiveRange(-40, 40));
       }
       // Not every sample is identical — it's actually wiggling.
-      final distinctFirstComponents = k
-          .map((kf) => (kf['s'] as List).first)
-          .toSet();
+      final distinctFirstComponents = values.map((s) => s.first).toSet();
       expect(distinctFirstComponents.length, greaterThan(1));
     });
 
@@ -317,12 +327,14 @@ void main() {
       final o = layer['ks']!['o'] as Map<String, dynamic>;
       expect(o.containsKey('x'), isFalse);
       expect(o['a'], 1);
-      final k = (o['k'] as List).cast<Map<String, dynamic>>();
-      expect(k.length, 25); // one keyframe per frame, 0..24 inclusive
+      // A keyframe at each knot, as where the wiggle starts and the
+      // sampling ends.
+      expect(_keyframeTimes(o), [0, 15, 24]);
       // The base curve ramps 0 -> 10 over frames 0..5, then holds at 10;
       // wiggle(2, 10) jitters +/-10 around whatever that base is.
-      expect((k.first['s'] as List).first, inInclusiveRange(-10, 10));
-      expect((k.last['s'] as List).first, inInclusiveRange(0, 20));
+      final values = _bakedValues(o);
+      expect(values[0]!.single, inInclusiveRange(-10, 10));
+      expect(values[24]!.single, inInclusiveRange(0, 20));
     });
 
     test('an unresolvable cross-layer reference is reported, not guessed', () {
@@ -388,12 +400,14 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['p'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      final byFrame = {for (final kf in k) kf['t'] as num: kf['s']};
+      final p = layer['ks']!['p'] as Map<String, dynamic>;
+      final byFrame = _bakedValues(p);
       expect(byFrame[29], [40, 100, 0]);
       expect(byFrame[30], [160, 100, 0]); // t=30/30fr = 1.0s, else branch
       expect(byFrame[60], [160, 100, 0]);
+      // Held, then switched: a keyframe where each branch starts.
+      expect(_keyframeTimes(p), [0, 30, 60]);
+      expect((p['k'] as List).first['h'], 1);
     });
 
     test('Math.* namespace functions and constants are supported', () {
@@ -443,22 +457,36 @@ void main() {
       };
 
       expect(bakePropertyExpressions(doc).propertiesBaked, 1);
-      final k = ((layer['ks']!['r'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
+      final r = layer['ks']!['r'] as Map<String, dynamic>;
       // Ten steps a second at 30 fps: a new value every third frame, held
       // until then.
       expect(
-        [for (final kf in k) (kf['s'] as List).single],
+        [for (var frame = 0; frame <= 9; frame++) _bakedValues(r)[frame]],
         [
-          0, 0, 0, 10, 10, 10, 20, 20, 20, 30, //
+          [0], [0], [0], [10], [10], [10], [20], [20], [20], [30], //
         ],
       );
-      expect(
-        [for (final kf in k) kf['h']],
-        [
-          null, null, 1, null, null, 1, null, null, 1, null, //
-        ],
-      );
+      expect(r['k'], [
+        {
+          't': 0,
+          's': [0],
+          'h': 1,
+        },
+        {
+          't': 3,
+          's': [10],
+          'h': 1,
+        },
+        {
+          't': 6,
+          's': [20],
+          'h': 1,
+        },
+        {
+          't': 9,
+          's': [30],
+        },
+      ]);
     });
 
     test('linear() ramps between two values over a time window', () {
@@ -479,15 +507,13 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['o'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      final byFrame = {
-        for (final kf in k) kf['t'] as num: (kf['s'] as List).first,
-      };
+      final o = layer['ks']!['o'] as Map<String, dynamic>;
+      final byFrame = _bakedValues(o).map((t, s) => MapEntry(t, s.single));
       expect(byFrame[0], closeTo(0, 1e-9));
       expect(byFrame[15], closeTo(50, 1e-9)); // halfway through the 1s ramp
       expect(byFrame[30], closeTo(100, 1e-9)); // t=1s, ramp complete
       expect(byFrame[60], closeTo(100, 1e-9)); // held past the ramp
+      expect(_keyframeTimes(o), [0, 30, 60]);
     });
 
     test('add()/value combine to offset a property by a constant vector', () {
@@ -508,11 +534,137 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['p'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      for (final kf in k) {
-        expect(kf['s'], [100, 40, 0]);
-      }
+      // The same every frame: a static value.
+      expect(layer['ks']!['p'], {
+        'a': 0,
+        'k': [100, 40, 0],
+      });
+    });
+
+    test('an expression giving the same value every frame bakes to a static '
+        'value', () {
+      final layer = _layer('Head', {
+        // As Bodymovin exports a constant.
+        'r': {'a': 0, 'k': 0, 'ix': 10, 'x': 'var \$bm_rt;\n\$bm_rt = -90;'},
+        'o': {
+          'a': 1,
+          'k': [
+            {
+              't': 0,
+              's': [0],
+              'o': {'x': 0.3, 'y': 0},
+              'i': {'x': 0.7, 'y': 1},
+            },
+            {
+              't': 30,
+              's': [100],
+            },
+          ],
+          'x': 'var \$bm_rt;\n\$bm_rt = 50;',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 2);
+      expect(layer['ks']!['r'], {'a': 0, 'k': -90, 'ix': 10});
+      expect(layer['ks']!['o'], {'a': 0, 'k': 50});
+    });
+
+    test('an effect color read onto a color with alpha bakes to a static '
+        'value', () {
+      // As in a swap-arrows icon: the Color Control holds three values and
+      // the fill four, so the color can't be copied as it is.
+      final control = _layer('Color  & Stroke Change', {}, ind: 1)
+        ..['ef'] = [
+          {
+            'ty': 5,
+            'nm': 'Primary',
+            'mn': 'ADBE Color Control',
+            'ef': [
+              {
+                'ty': 2,
+                'nm': 'Color',
+                'mn': 'ADBE Color Control-0001',
+                'v': _static([0.89, 0.89, 0.89]),
+              },
+            ],
+          },
+        ];
+      final color = {
+        'a': 0,
+        'k': [0.07, 0.07, 0.19, 1],
+        'x':
+            'var \$bm_rt;\n\$bm_rt = '
+            "thisComp.layer('Color  & Stroke Change').effect('Primary')"
+            "('Color');",
+      };
+      final arrow = _shapeLayer('Shape Layer 6', [
+        _group('Group 1', [
+          {'ty': 'fl', 'nm': 'Fill 1', 'c': color, 'o': _static(100)},
+        ]),
+      ], ind: 2);
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [control, arrow],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      expect(color, {
+        'a': 0,
+        'k': [0.89, 0.89, 0.89, 1],
+      });
+    });
+
+    test('a color keeps a keyframe a frame while it changes', () {
+      // lottie blends two keyframes' colors in linear light, not as the
+      // expression does: only where the color holds still can they go.
+      const fade =
+          'var \$bm_rt;\n'
+          '\$bm_rt = linear(time, 0, 1, [1, 1, 1, 1], [0.25, 0.25, 0.25, 1]);';
+      final fill = {
+        'ty': 'fl',
+        'nm': 'Fill 1',
+        'c': {
+          'a': 0,
+          'k': [1, 1, 1, 1],
+          'x': fade,
+        },
+        'o': _static(100),
+      };
+      final layer = _shapeLayer(
+        'Top',
+        [
+          _group('Group 1', [fill]),
+        ],
+        ks: {
+          'o': {
+            'a': 0,
+            'k': 100,
+            'x': 'var \$bm_rt;\n\$bm_rt = linear(time, 0, 1, 100, 25);',
+          },
+        },
+      );
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 2);
+      final color = fill['c'] as Map<String, dynamic>;
+      expect(_keyframeTimes(color), [for (var f = 0; f <= 30; f++) f, 60]);
+      expect(_bakedValues(color)[15]![0], closeTo(0.625, 1e-9));
+      // The same motion on a number keeps a keyframe at each end.
+      final opacity = (layer['ks'] as Map)['o'] as Map<String, dynamic>;
+      expect(_keyframeTimes(opacity), [0, 30, 60]);
     });
 
     test('.valueAtTime(t) samples a cross-layer reference at a different time, '
@@ -551,13 +703,14 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((follower['ks']!['p'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      final byFrame = {for (final kf in k) kf['t'] as num: kf['s']};
+      final byFrame = _bakedValues(
+        follower['ks']!['p'] as Map<String, dynamic>,
+      );
       // 0.3s == 9 frames at 30fps: the follower should lag the driver by
       // exactly that many frames.
       expect(byFrame[9], [40, 100, 0]); // driver hasn't started moving yet
-      expect(byFrame[10], [44.0, 100.0, 0.0]); // == driver's value at t=1
+      expect(byFrame[10]![0], closeTo(44, 1e-9)); // == driver's at t=1
+      expect(byFrame[10]!.skip(1), [100, 0]);
       expect(byFrame[39], [160, 100, 0]); // == driver's value at t=30
     });
 
@@ -580,11 +733,8 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['r'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      final byFrame = {
-        for (final kf in k) kf['t'] as num: (kf['s'] as List).first,
-      };
+      final byFrame = _bakedValues(layer['ks']!['r'] as Map<String, dynamic>)
+          .map((t, s) => MapEntry(t, s.single));
       // 30fps posterized to 6 updates/second == held for 5-frame windows.
       expect(byFrame[0], byFrame[1]);
       expect(byFrame[1], byFrame[2]);
@@ -646,8 +796,10 @@ void main() {
       expect(pathProp.containsKey('x'), isFalse);
       expect(pathProp['a'], 1);
       final k = (pathProp['k'] as List).cast<Map<String, dynamic>>();
-      expect(k.length, 31);
-      for (final kf in k.take(30)) {
+      // Every vertex goes straight from one knot to the next, half a
+      // second apart: a keyframe at each knot plays it.
+      expect(_keyframeTimes(pathProp), [0, 15, 30]);
+      for (final kf in k.take(2)) {
         expect(kf['o'], {'x': 0, 'y': 0});
         expect(kf['i'], {'x': 1, 'y': 1});
       }
@@ -713,8 +865,8 @@ void main() {
         final result = bakePropertyExpressions(doc);
 
         expect(result.propertiesBaked, 1);
-        final k = (follower['ks']!['r'] as Map)['k'] as List;
-        expect(k[5]['s'], [60]);
+        final r = follower['ks']!['r'] as Map<String, dynamic>;
+        expect(_bakedValues(r)[5], [60]);
       },
     );
 
@@ -924,11 +1076,7 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['r'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      for (final kf in k) {
-        expect((kf['s'] as List).first, closeTo(80, 1e-9)); // 40 * 2
-      }
+      expect(layer['ks']!['r'], {'a': 0, 'k': 80}); // 40 * 2
     });
 
     test('bare transform.<prop> is sugar for thisLayer.transform.<prop>', () {
@@ -953,11 +1101,7 @@ void main() {
       final result = bakePropertyExpressions(doc);
 
       expect(result.propertiesBaked, 1);
-      final k = ((layer['ks']!['o'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      for (final kf in k) {
-        expect((kf['s'] as List).first, closeTo(100, 1e-9)); // 50 * 2
-      }
+      expect(layer['ks']!['o'], {'a': 0, 'k': 100}); // 50 * 2
     });
 
     test('a bare thisLayer self-reference copies keyframes exactly', () {
@@ -1059,10 +1203,7 @@ void main() {
       expect(result.propertiesBaked, 1);
       final r = layer['ks']!['r'] as Map<String, dynamic>;
       expect(r.containsKey('x'), isFalse);
-      final values = [
-        for (final kf in (r['k'] as List).cast<Map<String, dynamic>>())
-          (kf['s'] as List).single as num,
-      ];
+      final values = [for (final s in _bakedValues(r).values) s.single];
       expect(values, hasLength(61));
       expect(values, everyElement(inInclusiveRange(-4, 4)));
       expect(values.toSet().length, greaterThan(1));
@@ -1710,25 +1851,30 @@ void main() {
       };
 
       expect(bakePropertyExpressions(doc).propertiesBaked, 1);
-      final k = ((glow['ks']!['o'] as Map)['k'] as List)
-          .cast<Map<String, dynamic>>();
-      Map<String, dynamic> at(num t) => k.firstWhere((kf) => kf['t'] == t);
-      // Off up to frame 12, on for two frames, then off: never in between.
-      expect(at(11), {
-        't': 11,
-        's': [0],
-        'h': 1,
-      });
-      expect(at(12)['s'], [20]);
-      expect(at(13), {
-        't': 13,
-        's': [20],
-        'h': 1,
-      });
-      expect(at(14)['s'], [0]);
-      // Unchanging stretches still move on linearly.
-      expect(at(5)['h'], isNull);
-      expect(at(5)['o'], {'x': 0, 'y': 0});
+      // Off up to frame 12, on for two frames, then off: never in between,
+      // as the hold keyframes it reads.
+      expect((glow['ks']!['o'] as Map)['k'], [
+        {
+          't': 0,
+          's': [0],
+          'h': 1,
+        },
+        {
+          't': 12,
+          's': [20],
+          'h': 1,
+        },
+        {
+          't': 14,
+          's': [0],
+          'o': {'x': 0, 'y': 0},
+          'i': {'x': 1, 'y': 1},
+        },
+        {
+          't': 20,
+          's': [0],
+        },
+      ]);
     });
 
     test('a shape that is not there is reported, not guessed', () {

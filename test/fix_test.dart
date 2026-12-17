@@ -256,7 +256,7 @@ void main() {
       expect(polygon['os'], {'a': 0, 'k': 50});
       final radius = polygon['or']['k'] as List;
       expect(radius.first['s'], [0.0001]);
-      expect(radius[1]['s'].single, closeTo(50 / 30, 1e-9));
+      expect(radius.last['s'].single, closeTo(50, 1e-9));
       _load(doc);
     });
   });

@@ -60,13 +60,28 @@
   The keyframes `fix` samples frame by frame (a baked expression, a
   `wiggle()` on a path, auto-orient) carried no easing (`o`/`i`). `lottie`
   reads that as linear, but lottie-web stops drawing the whole animation at
-  such a keyframe. They now carry linear easing, which makes a file with
-  sampled expressions larger: one app file grew 13%. A value that holds
+  such a keyframe. They now carry linear easing. A value that holds
   until the next frame and changes there, read from a property with hold
   keyframes or posterized with `posterizeTime()`, is now baked as a hold
   keyframe instead of ramping between the two frames, which showed
   wherever a player draws between frames (lottie-web, or `lottie` with
   `FrameRate.max`).
+- **Baked expressions keep only the keyframes they need.** An expression
+  was baked into a keyframe for every frame: `time * 140` into hundreds of
+  them, and so was one giving the same value throughout (`$bm_rt = -90;`,
+  a control's value times a constant). A sampled keyframe now goes when a
+  straight line between the ones kept around it gives its value, so a
+  steady motion keeps one keyframe at each end and a `wiggle()` one at
+  each of its knots; a hold that keeps the value before it starts where
+  that value does, and a value that never changes is written as a static
+  one. A color keeps a keyframe a frame while it changes: `lottie` blends
+  two keyframes' colors in linear light, not along the straight line the
+  expression and lottie-web follow. Every value, at a frame or between
+  two, stays the same, rounding aside, and both players draw every frame
+  as before. On 170 public Lottie files from GitHub, the 86,865 keyframes
+  baked into the properties this changes went down to 7,819, and the
+  fixed files from 16.7 MB to 11.9 MB: one the bake had grown from
+  297 KB to 1.7 MB is 275 KB.
 - **Samples the value an expression builds on the way After Effects plays
   it**: an expression's `value` on a keyframed property, and another
   layer's property it reads, now follow hold keyframes, bezier easing (per

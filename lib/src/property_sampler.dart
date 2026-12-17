@@ -4,16 +4,190 @@
 /// keyframes, temporal easing (per dimension when each has its own),
 /// travel along a spatial bezier by distance, separated dimensions, and
 /// Bodymovin's legacy keyframes that carry their own end value (`e`).
+///
+/// Writes values sampled over time back as the few keyframes that play
+/// them ([keyframesFromSamples]).
 library;
 
 import 'dart:math' as math;
 
-/// [keyframes], values sampled frame by frame (`{"t": .., "s": ..}`), each
-/// set to move on to the next at a constant rate: given the linear easing
-/// (`o`/`i`) that a keyframe needs unless it is the last or held. `lottie`
-/// reads a keyframe without one as linear, but lottie-web stops drawing
-/// the whole animation at it.
-List<Map<String, dynamic>> easedLinearly(List<Map<String, dynamic>> keyframes) {
+/// [samples], a property's values sampled over time (`{"t": .., "s": ..}`
+/// in time order, `"h": 1` on one whose value holds until the next), as
+/// the fewest keyframes that play them the same, each moving on to the
+/// next at a constant rate unless it holds. A sample goes when a straight
+/// line between the samples kept around it gives its value (to within
+/// [tolerance], or rounding aside), and so does one that holds the value
+/// the sample before it already has, which then holds instead. Left with
+/// a single keyframe when the value never changes.
+///
+/// A value is a list of numbers, or a shape (`[{"i": .., "o": .., "v":
+/// .., "c": ..}]`). Samples whose values differ in kind are all kept. A
+/// [color]'s samples (a color, or a gradient's colors) go only when the
+/// line gives their numbers both as they are, which lottie-web blends, and
+/// in linear light, which `lottie` blends: in practice, only while the
+/// color holds still.
+///
+/// Each keyframe but the last that doesn't hold gets the linear easing
+/// (`o`/`i`) it needs: `lottie` reads a keyframe without one as linear,
+/// but lottie-web stops drawing the whole animation at it.
+List<Map<String, dynamic>> keyframesFromSamples(
+  List<Map<String, dynamic>> samples, {
+  double tolerance = 0,
+  bool color = false,
+}) {
+  final values = [for (final sample in samples) _numbersIn(sample['s'])];
+  final first = values.firstOrNull;
+  if (first == null ||
+      values.any((value) => value == null || value.length != first.length)) {
+    return _easedLinearly([
+      for (final sample in samples) Map<String, dynamic>.of(sample),
+    ]);
+  }
+  final numbers = [
+    for (final value in values.cast<List<double>>())
+      color ? [...value, for (final v in value) _linearLight(v)] : value,
+  ];
+  bool same(int a, int b) =>
+      sameValue(numbers[a], numbers[b], tolerance: tolerance);
+
+  // A sample holding the value the one before it already has: that one
+  // holds instead, and so on back.
+  final kept = <int>[];
+  final holding = <int>{};
+  for (var i = 0; i < samples.length; i++) {
+    var index = i;
+    if (samples[i]['h'] == 1 && i < samples.length - 1) {
+      while (kept.isNotEmpty && same(kept.last, i)) {
+        index = kept.removeLast();
+      }
+      holding.add(index);
+    }
+    kept.add(index);
+  }
+
+  // Between one hold and the next, every sample moves on to the next at a
+  // constant rate: thin each such run on its own.
+  final bounds = {0, kept.length - 1};
+  for (var p = 0; p < kept.length - 1; p++) {
+    if (holding.contains(kept[p])) bounds.addAll([p, p + 1]);
+  }
+  final ends = bounds.toList()..sort();
+  final result = [kept.first];
+  for (var b = 0; b < ends.length - 1; b++) {
+    final run = kept.sublist(ends[b], ends[b + 1] + 1);
+    final straight = _thin(
+      [for (final i in run) samples[i]['t'] as num],
+      [for (final i in run) numbers[i]],
+      tolerance,
+    );
+    result.addAll([for (final r in straight.skip(1)) run[r]]);
+  }
+
+  if (result.every((i) => same(i, result.first))) {
+    return [
+      {'t': samples[result.first]['t'], 's': samples[result.first]['s']},
+    ];
+  }
+  return _easedLinearly([
+    for (final i in result)
+      {
+        't': samples[i]['t'],
+        's': samples[i]['s'],
+        if (holding.contains(i)) 'h': 1,
+      },
+  ]);
+}
+
+/// [srgb], a color's number, in linear light, as `lottie` blends colors.
+double _linearLight(double srgb) => srgb <= 0.04045
+    ? srgb / 12.92
+    : math.pow((srgb + 0.055) / 1.055, 2.4).toDouble();
+
+/// Whether [a] and [b] are the same value: each number within
+/// [tolerance] of the other, or the same but for rounding.
+bool sameValue(List<num> a, List<num> b, {double tolerance = 0}) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if ((a[i] - b[i]).abs() > _slack(a[i], tolerance)) return false;
+  }
+  return true;
+}
+
+/// How far a sampled number can be from where a value would put it and
+/// still be that value: [tolerance], or rounding error, whichever is
+/// larger.
+double _slack(num number, double tolerance) =>
+    math.max(tolerance, 1e-9 * math.max(1, number.abs()));
+
+/// Which of a run of samples, at [times] with [values], to keep so that
+/// straight lines between them give every sample to within [tolerance]:
+/// the first, the last, and each one past which the line from the last
+/// one kept can no longer reach the next sample while passing every
+/// sample in between. Each dimension keeps the range of slopes still open
+/// from the last sample kept.
+List<int> _thin(List<num> times, List<List<double>> values, double tolerance) {
+  final n = times.length;
+  if (n <= 2) return [for (var i = 0; i < n; i++) i];
+  final dims = values.first.length;
+  final kept = [0];
+  var anchor = 0;
+  var low = List.filled(dims, double.negativeInfinity);
+  var high = List.filled(dims, double.infinity);
+  for (var j = 1; j < n; j++) {
+    var dt = times[j] - times[anchor];
+    var reaches = true;
+    for (var d = 0; d < dims && reaches; d++) {
+      final slope = (values[j][d] - values[anchor][d]) / dt;
+      reaches = slope >= low[d] && slope <= high[d];
+    }
+    if (!reaches) {
+      anchor = j - 1;
+      kept.add(anchor);
+      low = List.filled(dims, double.negativeInfinity);
+      high = List.filled(dims, double.infinity);
+      dt = times[j] - times[anchor];
+    }
+    for (var d = 0; d < dims; d++) {
+      final value = values[j][d];
+      final slack = _slack(value, tolerance);
+      low[d] = math.max(low[d], (value - slack - values[anchor][d]) / dt);
+      high[d] = math.min(high[d], (value + slack - values[anchor][d]) / dt);
+    }
+  }
+  kept.add(n - 1);
+  return kept;
+}
+
+/// The numbers in [value] — a number, a flag (as 0 or 1), or a list or map
+/// of them, a map's in the order of its keys — or null when it holds
+/// anything else.
+List<double>? _numbersIn(dynamic value) {
+  final numbers = <double>[];
+  bool add(dynamic v) {
+    if (v is num) {
+      numbers.add(v.toDouble());
+      return true;
+    }
+    if (v is bool) {
+      numbers.add(v ? 1 : 0);
+      return true;
+    }
+    if (v is List) return v.every(add);
+    if (v is Map) {
+      final keys = [for (final key in v.keys) '$key']..sort();
+      return keys.every((key) => v.containsKey(key) && add(v[key]));
+    }
+    return false;
+  }
+
+  return add(value) ? numbers : null;
+}
+
+/// [keyframes], each but the last set to move on to the next at a
+/// constant rate unless it holds.
+List<Map<String, dynamic>> _easedLinearly(
+  List<Map<String, dynamic>> keyframes,
+) {
   for (var i = 0; i < keyframes.length - 1; i++) {
     final keyframe = keyframes[i];
     if (keyframe['h'] == 1) continue;
@@ -141,6 +315,7 @@ double _ease(Map keyframe, int dim, double progress) {
 /// The cubic bezier easing from (0, 0) through (x1, y1) and (x2, y2) to
 /// (1, 1), at [x]. The handles' x stays within [0, 1], so the curve never
 /// doubles back and bisection finds it; y is clamped like `lottie` does.
+/// Handles on the diagonal, as in linear easing, leave [x] as it is.
 double _bezierEasing(double x1, double y1, double x2, double y2, double x) {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
@@ -148,6 +323,7 @@ double _bezierEasing(double x1, double y1, double x2, double y2, double x) {
   x2 = x2.clamp(0.0, 1.0);
   y1 = y1.clamp(-100.0, 100.0);
   y2 = y2.clamp(-100.0, 100.0);
+  if (x1 == y1 && x2 == y2) return x;
   double cubic(double a, double b, double s) {
     final m = 1 - s;
     return 3 * m * m * s * a + 3 * m * s * s * b + s * s * s;

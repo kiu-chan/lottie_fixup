@@ -1,8 +1,12 @@
 /// Bakes the expressions `bakeLoopExpressions` doesn't handle — anything
 /// other than a `loopOut`/`loopIn`/`loopOutDuration`/`loopInDuration` call —
 /// by evaluating them at every frame in `[doc.ip, doc.op]` and writing the
-/// result as real keyframes: continuous `time`-based motion (e.g.
-/// `time * 180`), cross-layer links
+/// result as real keyframes, only as many as play it back the same (see
+/// `keyframesFromSamples`): one wherever the value changes speed, moving on
+/// linearly (a color, one every frame it changes: `lottie` blends colors
+/// in linear light), a hold where it jumps between two frames, and a static
+/// value when it never changes. Supported: continuous `time`-based motion
+/// (e.g. `time * 180`), cross-layer links
 /// (`thisComp.layer('Name').transform.position[.valueAtTime(t)]`) and their
 /// same-layer equivalent (`thisLayer.transform.position`, or bare
 /// `transform.position`), effect controls (`effect('Slider Control')
@@ -78,7 +82,7 @@ library;
 
 import 'bake_options.dart';
 import 'expression_evaluator.dart';
-import 'property_sampler.dart' show easedLinearly;
+import 'property_sampler.dart' show keyframesFromSamples, sameValue;
 
 /// Result of baking property expressions in one document.
 class PropertyBakeResult {
@@ -520,9 +524,9 @@ bool _tryBakeNumeric(
     if (!isHold && !_programCallsFunction(program, 'wiggle')) {
       for (var i = 0; i < keyframes.length - 1; i++) {
         final value = keyframes[i]['s'] as List<num>;
-        if (_sameValue(value, keyframes[i + 1]['s'] as List<num>)) continue;
+        if (sameValue(value, keyframes[i + 1]['s'] as List<num>)) continue;
         final next = keyframes[i + 1]['t'] as num;
-        if (_sameValue(value, valueAt(next - _justBefore))) {
+        if (sameValue(value, valueAt(next - _justBefore))) {
           keyframes[i]['h'] = 1;
         }
       }
@@ -537,10 +541,17 @@ bool _tryBakeNumeric(
     return false;
   }
   if (keyframes.isEmpty) return false;
-  if (isHold) keyframes.last.remove('h');
 
-  node['a'] = 1;
-  node['k'] = easedLinearly(keyframes);
+  final kept = keyframesFromSamples(keyframes, color: _isColor(node, layer));
+  if (kept.length == 1) {
+    // Never changes: a static value, a number where the property had one.
+    final value = kept.single['s'] as List<num>;
+    node['a'] = 0;
+    node['k'] = (isRaw ? k is num : targetDims == 1) ? value.single : value;
+  } else {
+    node['a'] = 1;
+    node['k'] = kept;
+  }
   node.remove('x');
   return true;
 }
@@ -612,24 +623,48 @@ bool _tryBakeShapePath(
   }
   if (keyframes.isEmpty) return false;
 
-  node['a'] = 1;
-  node['k'] = easedLinearly(keyframes);
+  final kept = keyframesFromSamples(keyframes);
+  if (kept.length == 1) {
+    node['a'] = 0;
+    node['k'] = (kept.single['s'] as List).single;
+  } else {
+    node['a'] = 1;
+    node['k'] = kept;
+  }
   node.remove('x');
   return true;
+}
+
+/// Whether [node] is a color of [layer]: a fill's or a stroke's, a
+/// gradient's colors, a text animator's fill or stroke color, or a color
+/// effect control.
+bool _isColor(Map<String, dynamic> node, Map<String, dynamic> layer) {
+  bool holds(dynamic parent) {
+    if (parent is List) return parent.any(holds);
+    if (parent is! Map) return false;
+    for (final MapEntry(:key, :value) in parent.entries) {
+      if (identical(value, node)) {
+        return switch (key) {
+          'c' => parent['ty'] == 'fl' || parent['ty'] == 'st',
+          'fc' || 'sc' => true,
+          'v' => parent['ty'] == 2,
+          _ => false,
+        };
+      }
+      if (key == 'g' && value is Map && identical(value['k'], node)) {
+        return parent['ty'] == 'gf' || parent['ty'] == 'gs';
+      }
+      if (holds(value)) return true;
+    }
+    return false;
+  }
+
+  return holds(layer);
 }
 
 /// How long before a frame a baked value is read to tell whether it
 /// jumps at that frame, in frames.
 const _justBefore = 1e-3;
-
-/// Whether [a] and [b] are the same value, rounding aside.
-bool _sameValue(List<num> a, List<num> b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if ((a[i] - b[i]).abs() > 1e-9) return false;
-  }
-  return true;
-}
 
 /// Rejects a non-finite (`NaN`/`Infinity`) result rather than letting it
 /// reach a baked keyframe: Dart's arithmetic doesn't throw on e.g. division
