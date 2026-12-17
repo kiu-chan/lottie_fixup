@@ -250,7 +250,8 @@ class SanitizeResult {
   final int malformedVersionFixed;
 
   /// Diagnostics only, not auto-fixed: root settings `lottie` can't play
-  /// with — a frame rate (`fr`) missing or not above `0`, or a width/height
+  /// with — a frame rate (`fr`) missing or not above `0`, an end frame
+  /// (`op`) missing or not after the start frame (`ip`), or a width/height
   /// (`w`/`h`) missing or below `1`. In a debug build `lottie` fails an
   /// assertion on load; in release it draws nothing (a `NaN` size) or never
   /// advances. There's no value to infer one from, so each is reported
@@ -678,9 +679,13 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
 
   final missingFontsDeclared = _declareMissingFonts(doc, assets);
 
+  final start = doc['ip'] is num ? doc['ip'] as num : 0;
   final compositionSettingsProblems = <String>[
     if (doc['fr'] is! num || (doc['fr'] as num) <= 0)
       'fr: frame rate is ${doc['fr'] ?? 'missing'}, must be above 0',
+    if (doc['op'] is! num || (doc['op'] as num) <= start)
+      'op: end frame is ${doc['op'] ?? 'missing'}, must be after the start '
+          'frame ip ($start)',
     for (final key in const ['w', 'h'])
       if (doc[key] is! num || (doc[key] as num).toInt() < 1)
         '$key: ${key == 'w' ? 'width' : 'height'} is '

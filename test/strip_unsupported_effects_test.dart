@@ -61,6 +61,29 @@ void main() {
       expect(ef.map((e) => e['ty']), [29, 25]);
     });
 
+    test('removes a disabled blur or drop shadow, which lottie draws', () {
+      final doc = {
+        'layers': [
+          {
+            'ty': 4,
+            'ks': {},
+            'ef': [
+              {'ty': 29, 'nm': 'Blur', 'en': 0, 'ef': <dynamic>[]},
+              {'ty': 25, 'nm': 'Shadow', 'en': 1, 'ef': <dynamic>[]},
+              {'ty': 25, 'nm': 'Off', 'en': 0, 'ef': <dynamic>[]},
+            ],
+          },
+        ],
+        'assets': <dynamic>[],
+      };
+
+      final result = stripUnsupportedEffects(doc);
+
+      expect(result.effectNames, ['Blur', 'Off']);
+      final ef = ((doc['layers'] as List).single as Map)['ef'] as List;
+      expect(ef.map((e) => e['nm']), ['Shadow']);
+    });
+
     test('removes an "ef" key that is already empty', () {
       final doc = {
         'layers': [

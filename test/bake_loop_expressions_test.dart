@@ -493,43 +493,40 @@ void main() {
       ]);
     });
 
-    test(
-      "loopOut('continue') extrapolates a straight segment at the last leg's rate",
-      () {
-        final prop = _property([
-          {
-            't': 0,
-            's': [0],
-          },
-          {
-            't': 10,
-            's': [20],
-          },
-        ], "loopOut('continue')");
-        final doc = {'op': 25, 'nested': prop};
+    test("loopOut('continue') extrapolates a straight segment at the last leg's rate", () {
+      final prop = _property([
+        {
+          't': 0,
+          's': [0],
+        },
+        {
+          't': 10,
+          's': [20],
+        },
+      ], "loopOut('continue')");
+      final doc = {'op': 25, 'nested': prop};
 
-        final result = bakeLoopExpressions(doc);
+      final result = bakeLoopExpressions(doc);
 
-        expect(result.propertiesBaked, 1);
-        final k = (prop['k'] as List).cast<Map<String, dynamic>>();
-        expect(k, [
-          {
-            't': 0,
-            's': [0],
-          },
-          {
-            't': 10,
-            's': [20],
-            'o': {'x': 0.0, 'y': 0.0},
-          },
-          {
-            't': 25,
-            's': [50], // velocity 2/frame, extrapolated 15 frames past t=10
-            'i': {'x': 1.0, 'y': 1.0},
-          },
-        ]);
-      },
-    );
+      expect(result.propertiesBaked, 1);
+      final k = (prop['k'] as List).cast<Map<String, dynamic>>();
+      expect(k, [
+        {
+          't': 0,
+          's': [0],
+        },
+        {
+          't': 10,
+          's': [20],
+          'o': {'x': 0.0, 'y': 0.0},
+        },
+        {
+          't': 25,
+          's': [50], // velocity 2/frame, extrapolated 15 frames past t=10
+          'i': {'x': 1.0, 'y': 1.0},
+        },
+      ]);
+    });
 
     test(
       "loopIn('continue') extrapolates backward at the first leg's rate",
@@ -569,54 +566,51 @@ void main() {
       },
     );
 
-    test(
-      "loopOut('offset') on a non-numeric value (e.g. a shape path) is reported, not baked",
-      () {
-        final prop = _property([
-          {
-            't': 0,
-            's': [
-              {
-                'i': [
-                  [0, 0],
-                ],
-                'o': [
-                  [0, 0],
-                ],
-                'v': [
-                  [0, 0],
-                ],
-                'c': false,
-              },
-            ],
-          },
-          {
-            't': 5,
-            's': [
-              {
-                'i': [
-                  [0, 0],
-                ],
-                'o': [
-                  [0, 0],
-                ],
-                'v': [
-                  [10, 10],
-                ],
-                'c': false,
-              },
-            ],
-          },
-        ], "loopOut('offset')");
-        final doc = {'op': 24, 'nested': prop};
+    test("loopOut('offset') on a non-numeric value (e.g. a shape path) is reported, not baked", () {
+      final prop = _property([
+        {
+          't': 0,
+          's': [
+            {
+              'i': [
+                [0, 0],
+              ],
+              'o': [
+                [0, 0],
+              ],
+              'v': [
+                [0, 0],
+              ],
+              'c': false,
+            },
+          ],
+        },
+        {
+          't': 5,
+          's': [
+            {
+              'i': [
+                [0, 0],
+              ],
+              'o': [
+                [0, 0],
+              ],
+              'v': [
+                [10, 10],
+              ],
+              'c': false,
+            },
+          ],
+        },
+      ], "loopOut('offset')");
+      final doc = {'op': 24, 'nested': prop};
 
-        final result = bakeLoopExpressions(doc);
+      final result = bakeLoopExpressions(doc);
 
-        expect(result.propertiesBaked, 0);
-        expect(result.skippedExpressions, ["loopOut('offset')"]);
-        expect(prop['x'], "loopOut('offset')"); // untouched, not baked
-      },
-    );
+      expect(result.propertiesBaked, 0);
+      expect(result.skippedExpressions, ["loopOut('offset')"]);
+      expect(prop['x'], "loopOut('offset')"); // untouched, not baked
+    });
 
     test(
       'an expression combining loopIn and loopOut is reported, not guessed',

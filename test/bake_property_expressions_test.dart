@@ -2,7 +2,7 @@ import 'package:lottie_fixup/lottie_fixup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> _layer(String name, Map<String, dynamic> ks, {int? ind}) {
-  return {'nm': name, if (ind != null) 'ind': ind, 'ty': 4, 'ks': ks};
+  return {'nm': name, 'ind': ?ind, 'ty': 4, 'ks': ks};
 }
 
 void main() {
@@ -56,8 +56,7 @@ void main() {
         'p': {
           'a': 0,
           'k': [60, 60, 0],
-          'x':
-              "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.position;",
+          'x': "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.position;",
         },
       });
       final doc = {
@@ -100,8 +99,7 @@ void main() {
           'r': {
             'a': 0,
             'k': 0,
-            'x':
-                "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.rotation + 10;",
+            'x': "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.rotation + 10;",
           },
         });
         final doc = {
@@ -254,8 +252,7 @@ void main() {
         'p': {
           'a': 0,
           'k': [0, 0, 0],
-          'x':
-              "var \$bm_rt;\n\$bm_rt = thisComp.layer('Missing').transform.position;",
+          'x': "var \$bm_rt;\n\$bm_rt = thisComp.layer('Missing').transform.position;",
         },
       });
       final doc = {
@@ -758,34 +755,36 @@ void main() {
       expect((k.last['s'] as List).first, closeTo(360, 1e-9)); // 2s*180/s
     });
 
-    test('skew and skewAxis are supported cross-layer transform properties', () {
-      final driver = _layer('Driver', {
-        'sk': {'a': 0, 'k': 15},
-        'sa': {'a': 0, 'k': 90},
-      });
-      final follower = _layer('Follower', {
-        'sk': {
-          'a': 0,
-          'k': 0,
-          'x':
-              "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.skew;",
-        },
-      });
-      final doc = {
-        'fr': 30,
-        'ip': 0,
-        'op': 10,
-        'layers': [driver, follower],
-      };
+    test(
+      'skew and skewAxis are supported cross-layer transform properties',
+      () {
+        final driver = _layer('Driver', {
+          'sk': {'a': 0, 'k': 15},
+          'sa': {'a': 0, 'k': 90},
+        });
+        final follower = _layer('Follower', {
+          'sk': {
+            'a': 0,
+            'k': 0,
+            'x': "var \$bm_rt;\n\$bm_rt = thisComp.layer('Driver').transform.skew;",
+          },
+        });
+        final doc = {
+          'fr': 30,
+          'ip': 0,
+          'op': 10,
+          'layers': [driver, follower],
+        };
 
-      final result = bakePropertyExpressions(doc);
+        final result = bakePropertyExpressions(doc);
 
-      expect(result.propertiesBaked, 1);
-      final sk = follower['ks']!['sk'] as Map<String, dynamic>;
-      expect(sk.containsKey('x'), isFalse);
-      expect(sk['a'], 0);
-      expect(sk['k'], 15);
-    });
+        expect(result.propertiesBaked, 1);
+        final sk = follower['ks']!['sk'] as Map<String, dynamic>;
+        expect(sk.containsKey('x'), isFalse);
+        expect(sk['a'], 0);
+        expect(sk['k'], 15);
+      },
+    );
 
     test("thisLayer.transform.<prop> resolves to the layer's own property", () {
       final layer = _layer('self box', {

@@ -8,31 +8,30 @@ import 'package:lottie_fixup/lottie_fixup.dart';
 /// through JSON so its maps have the same loose types as a real file's.
 Map<String, dynamic> _doc(Map<String, dynamic> ks, {int ddd = 0}) {
   return jsonDecode(
-        jsonEncode({
-          'v': '5.12.2',
-          'fr': 30,
+    jsonEncode({
+      'v': '5.12.2',
+      'fr': 30,
+      'ip': 0,
+      'op': 720,
+      'w': 2048,
+      'h': 2732,
+      'layers': [
+        {
+          'ddd': ddd,
+          'ind': 1,
+          'ty': 3,
+          'nm': 'layer',
+          'sr': 1,
+          'ao': 1,
+          'ks': ks,
           'ip': 0,
           'op': 720,
-          'w': 2048,
-          'h': 2732,
-          'layers': [
-            {
-              'ddd': ddd,
-              'ind': 1,
-              'ty': 3,
-              'nm': 'layer',
-              'sr': 1,
-              'ao': 1,
-              'ks': ks,
-              'ip': 0,
-              'op': 720,
-              'st': 0,
-            },
-          ],
-          'assets': <dynamic>[],
-        }),
-      )
-      as Map<String, dynamic>;
+          'st': 0,
+        },
+      ],
+      'assets': <dynamic>[],
+    }),
+  ) as Map<String, dynamic>;
 }
 
 Map<String, dynamic> _layer(Map<String, dynamic> doc) =>

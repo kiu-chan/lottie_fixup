@@ -89,36 +89,34 @@ void main() {
   });
 
   test('fix orients a layer along the position the loop bake just baked', () {
-    final doc =
-        jsonDecode(
-              jsonEncode({
-                'op': 40,
-                'layers': [
+    final doc = jsonDecode(
+      jsonEncode({
+        'op': 40,
+        'layers': [
+          {
+            'ty': 3,
+            'nm': 'layer',
+            'ao': 1,
+            'ks': {
+              'p': {
+                'a': 1,
+                'x': "loopOut('cycle')",
+                'k': [
                   {
-                    'ty': 3,
-                    'nm': 'layer',
-                    'ao': 1,
-                    'ks': {
-                      'p': {
-                        'a': 1,
-                        'x': "loopOut('cycle')",
-                        'k': [
-                          {
-                            't': 0,
-                            's': [0, 0],
-                          },
-                          {
-                            't': 10,
-                            's': [100, 0],
-                          },
-                        ],
-                      },
-                    },
+                    't': 0,
+                    's': [0, 0],
+                  },
+                  {
+                    't': 10,
+                    's': [100, 0],
                   },
                 ],
-              }),
-            )
-            as Map<String, dynamic>;
+              },
+            },
+          },
+        ],
+      }),
+    ) as Map<String, dynamic>;
 
     final result = fix(doc);
 

@@ -9,14 +9,16 @@
 /// Expression Controls (Slider/Angle/Checkbox/Color/Point/Layer Control,
 /// exported as `"ty": 5` groups) that a rig's expressions read their
 /// parameters from, plus effects `lottie` can't draw (Brightness & Contrast,
-/// Tint, Fill...). None of them change what `lottie` renders, so removing
-/// them is lossless for it.
+/// Stroke, a Fill or Tint `bakeColorEffects` couldn't bake...). None of
+/// them change what `lottie` renders, so removing them is lossless for it.
 ///
-/// Blur and Drop Shadow entries are kept. A layer left with an empty `ef`
-/// list has the key removed entirely, since the empty list alone still
-/// triggers the warning. Runs after expression baking, so any expression
-/// reading an effect's value has already been baked (or reported as
-/// unsupported) by the time its effect goes.
+/// Blur and Drop Shadow entries are kept, unless disabled (`"en": 0`, which
+/// Bodymovin writes when it exports hidden data): After Effects doesn't draw
+/// a disabled effect, but `lottie` reads no `en` and draws it. A layer left
+/// with an empty `ef` list has the key removed entirely, since the empty
+/// list alone still triggers the warning. Runs after expression baking, so
+/// any expression reading an effect's value has already been baked (or
+/// reported as unsupported) by the time its effect goes.
 library;
 
 /// `lottie`-supported layer effect types: Drop Shadow and Gaussian Blur.
@@ -43,8 +45,9 @@ class EffectStripResult {
   bool get changed => effectsRemoved > 0 || layersCleared > 0;
 }
 
-/// Removes every layer effect `lottie` ignores from [doc] in place, across
-/// the root layers and every precomp asset's layers.
+/// Removes every layer effect `lottie` ignores, or draws although it's
+/// disabled, from [doc] in place, across the root layers and every precomp
+/// asset's layers.
 EffectStripResult stripUnsupportedEffects(Map<String, dynamic> doc) {
   var removed = 0;
   var cleared = 0;
@@ -56,7 +59,10 @@ EffectStripResult stripUnsupportedEffects(Map<String, dynamic> doc) {
       final ef = l['ef'];
       if (ef is List) {
         ef.removeWhere((e) {
-          if (e is Map && _supportedEffectTypes.contains(e['ty'])) {
+          if (e is Map &&
+              _supportedEffectTypes.contains(e['ty']) &&
+              e['en'] != 0 &&
+              e['en'] != false) {
             return false;
           }
           removed++;

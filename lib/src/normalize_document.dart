@@ -59,6 +59,24 @@ NormalizeCounts normalizeDocument(Map<String, dynamic> doc) {
   return normalizer.counts;
 }
 
+/// A copy of the animatable [property] — a [color], or else a number —
+/// with the types and sizes [normalizeDocument] gives such a value where
+/// `lottie` reads one, or `null` when `lottie` couldn't read a value from
+/// it, or it names a slot. For a value `lottie` never reads, such as a
+/// layer effect's, that this package moves to where it does.
+Map<String, dynamic>? readableValue(dynamic property, {required bool color}) {
+  if (property is! Map || property.containsKey('sid')) return null;
+  final owner = <String, dynamic>{'v': _copy(property)};
+  _Normalizer()._property(
+    owner,
+    'v',
+    color ? _Value.color : _Value.number,
+    'v',
+  );
+  final value = owner['v'];
+  return value is Map<String, dynamic> && value.containsKey('k') ? value : null;
+}
+
 /// How `lottie` reads a field.
 enum _Field {
   /// `nextString`: a string, or a number it turns into one.

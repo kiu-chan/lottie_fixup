@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
 import 'package:lottie_fixup/lottie_fixup.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() => runApp(const ExampleApp());
 

@@ -1069,6 +1069,37 @@ void main() {
       expect(doc['fr'], 0);
     });
 
+    test('reports an end frame missing or not after the start', () {
+      expect(
+        sanitizeCrashingLayers(_doc(const [])..remove('op'))
+            .compositionSettingsProblems,
+        ['op: end frame is missing, must be after the start frame ip (0)'],
+      );
+      expect(
+        sanitizeCrashingLayers(_doc(const [])..['ip'] = 30)
+            .compositionSettingsProblems,
+        ['op: end frame is 30, must be after the start frame ip (30)'],
+      );
+    });
+
+    test('fix and diagnose report, not throw on, a missing end frame', () {
+      final doc = _doc([
+        _shapeLayer([_rect()]),
+      ])..remove('op');
+      (doc['layers'] as List).single['ks']['r'] = {
+        'a': 0,
+        'k': 0,
+        'x': 'loopOut()',
+      };
+      final raw = jsonEncode(doc);
+
+      final result = fix(jsonDecode(raw) as Map<String, dynamic>);
+      final report = diagnose(raw, jsonDecode(raw) as Map<String, dynamic>);
+
+      expect(result.sanitize.compositionSettingsProblems, hasLength(1));
+      expect(report.sanitize.compositionSettingsProblems, hasLength(1));
+    });
+
     test('a valid document has no composition settings problems', () {
       expect(
         sanitizeCrashingLayers(_doc(const [])).compositionSettingsProblems,

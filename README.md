@@ -8,9 +8,10 @@ played them (LottieFiles downloads with a changed color palette), parent and
 precomp loops, expressions that `lottie` doesn't execute
 (`loopOut()`/`loopIn()`, `wiggle()`, `random()`, `time`-based motion,
 cross-layer links, effect controls), auto-orient it only approximates,
-layer effects it ignores, layers that blink out once per time-remapped
-loop, track mattes it pairs or draws wrong (After Effects 2023 mattes, luma
-mattes), and colors, drop shadows and text it misreads.
+Fill and Tint effects it doesn't draw, layer effects it ignores, layers
+that blink out once per time-remapped loop, track mattes it pairs or draws
+wrong (After Effects 2023 mattes, luma mattes), and colors, drop shadows
+and text it misreads.
 
 ## Features
 
@@ -146,11 +147,20 @@ mattes), and colors, drop shadows and text it misreads.
   each segment's easing, plus the layer's own rotation — into plain
   rotation keyframes and turns auto-orient off, so the file plays the same
   in any player.
+- **Draws the Fill and Tint effects** — `lottie` skips both, so a layer
+  keeps the colors it had before them, where lottie-web draws them. A
+  Fill's color becomes that of the layer's fills, strokes and gradient
+  stops (or of a solid, a text, or every layer of a precomp), and its
+  opacity multiplies the layer's (which `lottie` applies shape by shape,
+  unless `enableApplyingOpacityToLayers` is on); a Tint maps those colors
+  between its two. Only where that draws exactly what After Effects does:
+  any other is reported.
 - **Removes layer effects `lottie` ignores** — Expression Controls
   (Slider/Angle/Checkbox Control...) and effects it can't draw (Brightness &
-  Contrast, Tint...) — which otherwise put "Lottie doesn't support layer
+  Contrast, Stroke...) — which otherwise put "Lottie doesn't support layer
   effects" in the composition's `warnings`. Gaussian Blur and Drop Shadow,
-  which `lottie` does render, are kept.
+  which `lottie` does render, are kept, unless disabled: After Effects
+  doesn't draw a disabled effect, but `lottie` does.
 - **Stops parts blinking out once per loop** — in a precomp cycled by a
   time remap (a walk cycle, say), a layer meant to span the whole cycle but
   starting a frame late or ending a frame early vanishes for that frame of
@@ -293,6 +303,12 @@ dart run lottie_fixup fix --no-keyframed-properties assets/animations/*.json
   of colors, of grays drawn over each other, of an image or of text keeps
   `lottie` drawing the matte layer over the matted one. `lottie` can't draw
   a matte layer's own matte either.
+- A Fill or Tint is baked only where recoloring draws exactly what After
+  Effects does (`FixResult.colorEffects.skippedEffects` lists the others):
+  not a Fill that fills a mask; a Tint over colors that aren't gray, whose
+  brightness After Effects, lottie-web and Skia each weigh differently, or
+  one with animated values; an effect after another effect `lottie` can't
+  draw; or one on an image layer.
 - `'offset'`/`'continue'` on a non-numeric value (a shape path, for example,
   rather than position/scale/rotation/opacity) is reported rather than
   baked, since those modes work by doing arithmetic directly on the value.
@@ -311,9 +327,10 @@ dart run lottie_fixup fix --no-keyframed-properties assets/animations/*.json
   flagged (`SanitizeResult.layersMissingTransform`) rather than silently
   removed, since that could be a real authoring mistake worth checking by
   hand.
-- A frame rate (`fr`) missing or not above `0`, or a width/height (`w`/`h`)
-  missing or below `1`, is reported
-  (`SanitizeResult.compositionSettingsProblems`) rather than guessed at.
+- A frame rate (`fr`) missing or not above `0`, an end frame (`op`) missing
+  or not after the start frame (`ip`), or a width/height (`w`/`h`) missing
+  or below `1`, is reported (`SanitizeResult.compositionSettingsProblems`)
+  rather than guessed at.
 - Auto-orient on a 3D layer (`"ddd": 1`), which After Effects orients in 3D,
   or on a layer whose position/rotation still has an expression this package
   couldn't bake, is reported (`FixResult.autoOrient.skippedLayers`) rather

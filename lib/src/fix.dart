@@ -1,4 +1,5 @@
 import 'bake_auto_orient.dart';
+import 'bake_color_effects.dart';
 import 'bake_loop_expressions.dart';
 import 'bake_options.dart';
 import 'bake_property_expressions.dart';
@@ -17,6 +18,7 @@ class FixResult {
       layersBaked: 0,
       skippedLayers: [],
     ),
+    this.colorEffects = const ColorEffectBakeResult(),
     this.effects = const EffectStripResult(
       effectsRemoved: 0,
       layersCleared: 0,
@@ -33,6 +35,7 @@ class FixResult {
   final BakeResult bake;
   final PropertyBakeResult propertyBake;
   final AutoOrientBakeResult autoOrient;
+  final ColorEffectBakeResult colorEffects;
   final EffectStripResult effects;
   final TimeRemapGapResult timeRemapGaps;
   final TrackMatteResult mattes;
@@ -42,6 +45,7 @@ class FixResult {
       bake.changed ||
       propertyBake.changed ||
       autoOrient.changed ||
+      colorEffects.changed ||
       effects.changed ||
       timeRemapGaps.changed ||
       mattes.changed;
@@ -54,8 +58,9 @@ class FixResult {
 /// into real keyframes, then bakes any remaining supported expression on a
 /// never-keyframed or already-keyframed property, bakes auto-orient into
 /// plain rotation keyframes — after the expression passes, so a layer is
-/// oriented along the position they just baked — removes the layer effects
-/// `lottie` ignores, once no expression is left to read them, and finally
+/// oriented along the position they just baked — bakes the Fill and Tint
+/// effects into the colors they change, removes the layer effects `lottie`
+/// ignores, once no expression is left to read them, and finally
 /// extends layers that miss a frame at either end of their precomp's
 /// time-remapped cycle, once a looping time remap is real keyframes, and
 /// rewrites track mattes into the form `lottie` draws — a copy of the
@@ -75,6 +80,7 @@ FixResult fix(
   final bake = bakeLoopExpressions(doc);
   final propertyBake = bakePropertyExpressions(doc, options: options);
   final autoOrient = bakeAutoOrient(doc);
+  final colorEffects = bakeColorEffects(doc);
   final effects = stripUnsupportedEffects(doc);
   final timeRemapGaps = closeTimeRemapGaps(doc);
   final mattes = fixTrackMattes(doc);
@@ -85,6 +91,7 @@ FixResult fix(
     bake: bake,
     propertyBake: propertyBake,
     autoOrient: autoOrient,
+    colorEffects: colorEffects,
     effects: effects,
     timeRemapGaps: timeRemapGaps,
     mattes: mattes,

@@ -218,11 +218,38 @@
   reads (a rotation, an opacity, a slider) is now a number, as in After
   Effects, so comparing it (`> 90`) bakes; it used to be reported
   unsupported.
+- **Draws the Fill and Tint effects**, in the new `bakeColorEffects`,
+  which `fix` runs before it removes the effects `lottie` ignores; its
+  result is `FixResult.colorEffects`, and `diagnose` reports it in
+  `Diagnosis.colorEffects`. `lottie` skips both effects, so a layer kept
+  the colors it had before them, where lottie-web draws them. A Fill's
+  color now becomes that of the layer's fills, strokes and gradient color
+  stops, a solid's color or a text's colors, and its opacity multiplies
+  the layer's (which `lottie` applies to overlapping shapes one by one, as
+  any layer opacity, unless `enableApplyingOpacityToLayers` is set); a Tint
+  maps them between its two colors. An effect on a precomp layer recolors
+  every layer the precomp shows, in a copy of the precomp when another
+  layer shows it too, and the drop shadows they cast.
+  An effect is baked only when the colors come out as After Effects draws
+  them; the others are listed in `skippedEffects` and removed as before: a
+  Fill that fills a mask, a Tint over colors that aren't gray (After
+  Effects, lottie-web and Skia each weigh red, green and blue differently
+  into the brightness it maps) or with animated values, an effect after
+  another one `lottie` can't draw, an image, and a few rarer cases.
+- **`stripUnsupportedEffects` removes a disabled Gaussian Blur or Drop
+  Shadow** (`"en": 0`, which Bodymovin writes when it exports hidden data):
+  After Effects doesn't draw it, but `lottie` did.
 - All new `SanitizeResult` fields have defaults, so existing constructor
-  calls keep compiling, as do `FixResult` and `Diagnosis` without `mattes`.
-  The CLI reports each of them.
+  calls keep compiling, as do `FixResult` and `Diagnosis` without `mattes`
+  or `colorEffects`. The CLI reports each of them.
 - `closeTimeRemapGaps` reads a time remap's last value in legacy keyframes,
   where it's only the previous keyframe's `e`.
+- `fix` threw on a file without an end frame (`op`).
+  `compositionSettingsProblems` now reports an end frame missing or not
+  after the start frame (`ip`), on which `lottie` fails an assertion.
+- The example app imports `package:material_ui`, which replaces
+  `package:flutter/material.dart`, deprecated since Flutter 3.47, and the
+  package is linted with `flutter_lints` 6.
 
 ## 1.2.2
 

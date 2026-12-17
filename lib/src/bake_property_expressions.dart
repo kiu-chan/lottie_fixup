@@ -111,9 +111,10 @@ PropertyBakeResult bakePropertyExpressions(
   Map<String, dynamic> doc, {
   BakeOptions options = const BakeOptions(),
 }) {
-  final fr = (doc['fr'] as num?) ?? 30;
-  final start = (doc['ip'] as num?) ?? 0;
-  final end = doc['op'] as num? ?? start;
+  final rate = doc['fr'], ip = doc['ip'], op = doc['op'];
+  final num fr = rate is num ? rate : 30;
+  final num start = ip is num ? ip : 0;
+  final num end = op is num ? op : start;
   var baked = 0;
   final skipped = <String>[];
   // Tracked across the whole document (not reset per layer/asset) so a
@@ -954,10 +955,7 @@ Map<String, (num, num)> _precompSizes(Map<String, dynamic> doc) {
   for (final asset in (doc['assets'] as List? ?? const [])) {
     if (asset is Map) scan(asset['layers']);
   }
-  return {
-    for (final entry in sizes.entries)
-      if (entry.value case final size?) entry.key: size,
-  };
+  return {for (final entry in sizes.entries) entry.key: ?entry.value};
 }
 
 /// A reference to an effect control written with literal names:

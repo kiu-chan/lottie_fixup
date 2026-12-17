@@ -93,9 +93,12 @@ class BakeResult {
 /// found, mutating [doc] in place. Safe to call repeatedly: a document with
 /// no more expressions is a no-op.
 BakeResult bakeLoopExpressions(Map<String, dynamic> doc) {
-  final start = (doc['ip'] as num?) ?? 0;
-  final end = doc['op'] as num;
-  final fr = (doc['fr'] as num?) ?? 30;
+  // A setting missing or of the wrong type is reported by
+  // sanitizeCrashingLayers; this pass only needs to not throw on it.
+  final ip = doc['ip'], op = doc['op'], rate = doc['fr'];
+  final num start = ip is num ? ip : 0;
+  final num end = op is num ? op : start;
+  final num fr = rate is num ? rate : 30;
   final loopCounts = <int>[];
   final skipped = <String>[];
   _walk(doc, start, end, fr, loopCounts, skipped);

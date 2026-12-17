@@ -14,7 +14,8 @@ Usage:
             shape content, keyframes, and values of a type or in a key
             order lottie can't read, restores paths saved by lottie-web,
             bakes loopOut()/loopIn() and other expressions, bakes
-            auto-orient into plain rotation keyframes, removes layer effects
+            auto-orient into plain rotation keyframes, bakes Fill and Tint
+            effects into the colors they change, removes layer effects
             lottie ignores, extends layers that blink out once per
             time-remapped loop, and rewrites track mattes (After Effects
             2023 matte layers, luma mattes) into ones lottie draws.
@@ -168,6 +169,12 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
         'lottie renders with the wrong rotation',
       );
     }
+    if (report.colorEffects.effectsBaked > 0) {
+      print(
+        '  - ${report.colorEffects.effectsBaked} Fill/Tint effect(s) lottie '
+        "doesn't draw (the colors stay as before the effect)",
+      );
+    }
     if (report.effects.changed) {
       print(
         '  - ${_effectsSummary(report.effects)} that lottie ignores '
@@ -194,6 +201,9 @@ void _runDiagnose(List<String> paths, BakeOptions options) {
     }
     for (final layer in report.skippedAutoOrientLayers) {
       print('  ! auto-orient will be left as-is: $layer');
+    }
+    for (final effect in report.colorEffects.skippedEffects) {
+      print("  ! Fill/Tint effect lottie can't draw, will be removed: $effect");
     }
     for (final layer in report.timeRemapGaps.skippedLayers) {
       print('  ! time-remap gap will be left as-is: $layer');
@@ -300,6 +310,12 @@ void _runFix(List<String> paths, BakeOptions options) {
           'baked auto-orient on ${result.autoOrient.layersBaked} layer(s)',
         );
       }
+      if (result.colorEffects.effectsBaked > 0) {
+        parts.add(
+          'baked ${result.colorEffects.effectsBaked} Fill/Tint effect(s) '
+          'into the colors they change',
+        );
+      }
       if (result.effects.changed) {
         parts.add('removed ${_effectsSummary(result.effects)}');
       }
@@ -324,6 +340,9 @@ void _runFix(List<String> paths, BakeOptions options) {
     }
     for (final layer in result.autoOrient.skippedLayers) {
       print('  ! skipped auto-orient: $layer');
+    }
+    for (final effect in result.colorEffects.skippedEffects) {
+      print("  ! removed Fill/Tint effect lottie can't draw: $effect");
     }
     for (final layer in result.timeRemapGaps.skippedLayers) {
       print('  ! skipped time-remap gap: $layer');

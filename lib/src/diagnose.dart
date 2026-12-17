@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 
 import 'bake_auto_orient.dart';
+import 'bake_color_effects.dart';
 import 'bake_loop_expressions.dart';
 import 'bake_options.dart';
 import 'bake_property_expressions.dart';
@@ -28,6 +29,7 @@ class Diagnosis {
     ),
     this.autoOrientLayersToBake = 0,
     this.skippedAutoOrientLayers = const [],
+    this.colorEffects = const ColorEffectBakeResult(),
     this.effects = const EffectStripResult(
       effectsRemoved: 0,
       layersCleared: 0,
@@ -89,6 +91,13 @@ class Diagnosis {
   /// `"<layer descriptor>: <reason>"`.
   final List<String> skippedAutoOrientLayers;
 
+  /// Fill and Tint effects `lottie` doesn't draw:
+  /// [ColorEffectBakeResult.effectsBaked] counts those `fix` will bake into
+  /// the colors they change, [ColorEffectBakeResult.skippedEffects] those it
+  /// can't bake exactly and will remove like any effect `lottie` ignores.
+  /// See `bakeColorEffects`.
+  final ColorEffectBakeResult colorEffects;
+
   /// Layer effects `fix` will remove because `lottie` never renders them —
   /// Expression Controls and the like — which make `lottie` warn "Lottie
   /// doesn't support layer effects" on load. See `stripUnsupportedEffects`.
@@ -119,6 +128,8 @@ class Diagnosis {
       sanitize.compositionSettingsProblems.isNotEmpty ||
       autoOrientLayersToBake > 0 ||
       skippedAutoOrientLayers.isNotEmpty ||
+      colorEffects.changed ||
+      colorEffects.skippedEffects.isNotEmpty ||
       effects.changed ||
       timeRemapGaps.changed ||
       timeRemapGaps.skippedLayers.isNotEmpty ||
@@ -177,6 +188,7 @@ Diagnosis diagnose(
   final bake = bakeLoopExpressions(freshDoc);
   final propertyBake = bakePropertyExpressions(freshDoc, options: options);
   final autoOrient = bakeAutoOrient(freshDoc);
+  final colorEffects = bakeColorEffects(freshDoc);
   final effects = stripUnsupportedEffects(freshDoc);
   final timeRemapGaps = closeTimeRemapGaps(freshDoc);
   final mattes = fixTrackMattes(freshDoc);
@@ -190,6 +202,7 @@ Diagnosis diagnose(
     sanitize: sanitize,
     autoOrientLayersToBake: autoOrient.layersBaked,
     skippedAutoOrientLayers: autoOrient.skippedLayers,
+    colorEffects: colorEffects,
     effects: effects,
     timeRemapGaps: timeRemapGaps,
     mattes: mattes,
