@@ -31,10 +31,42 @@
   Effects: a number added to or subtracted from an array changes only its
   first element (it used to change every element), arrays of different
   lengths combine element by element, and `%` keeps the dividend's sign.
-  Two statements Bodymovin writes are now read too: the one
-  `var a, b, c;` it declares an expression's variables in, and the chained
+  Three statements Bodymovin writes are now read too: the one
+  `var a, b, c;` it declares an expression's variables in, the chained
   `$bm_rt = $bm_rt = wiggle(4, 4);` it writes when it converts an
-  expression it had already converted.
+  expression it had already converted, and an empty `;` it leaves in a
+  block.
+- **Bakes expressions that read a shape layer's contents.**
+  `content('Shape 1').content('Stroke 1').strokeWidth`, on the layer
+  itself, another (`thisComp.layer('Color CTRL').content(...)`) or its
+  `parent`, was reported unsupported, and the property kept whatever value
+  the file held for it: a fill linked to a color control layer showed its
+  stale color, a shape linked to another kept its own path. Every shape
+  item's properties are now read (fill, stroke, gradient, rectangle,
+  ellipse, star, path, trim paths, repeater, round corners, offset paths,
+  pucker & bloat, twist, zig zag), a group's and a repeater's `transform`
+  too, with items picked by name, match name or index, by their After
+  Effects names (`content('Shape 1')('Transform')('Position')`), or by a
+  name built from a string (`content('p' + i)`). A reference that is the
+  whole expression is copied exactly, keyframes and easing included, and a
+  path onto a path. One reading the very property it is on keeps that
+  property's keyframes, as After Effects reads a property's own value. On
+  170 public Lottie files from GitHub, the expressions reading shapes left
+  unbaked went from 691 to 140: what remains uses `comp()`,
+  `thisProperty`, `toComp()`, `createPath()` or loops. Seven of them,
+  fixed, draw in lottie-web as the originals do with their expressions
+  running.
+- **Baked keyframes play in lottie-web, and jump where the value does.**
+  The keyframes `fix` samples frame by frame (a baked expression, a
+  `wiggle()` on a path, auto-orient) carried no easing (`o`/`i`). `lottie`
+  reads that as linear, but lottie-web stops drawing the whole animation at
+  such a keyframe. They now carry linear easing, which makes a file with
+  sampled expressions larger: one app file grew 13%. A value that holds
+  until the next frame and changes there, read from a property with hold
+  keyframes or posterized with `posterizeTime()`, is now baked as a hold
+  keyframe instead of ramping between the two frames, which showed
+  wherever a player draws between frames (lottie-web, or `lottie` with
+  `FrameRate.max`).
 - **Samples the value an expression builds on the way After Effects plays
   it**: an expression's `value` on a keyframed property, and another
   layer's property it reads, now follow hold keyframes, bezier easing (per

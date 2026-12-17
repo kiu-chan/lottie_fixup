@@ -38,6 +38,7 @@ library;
 import 'dart:math' as math;
 
 import 'bake_loop_expressions.dart' show loopGap;
+import 'property_sampler.dart' show easedLinearly;
 
 /// Result of baking auto-orient in one document.
 class AutoOrientBakeResult {
@@ -228,13 +229,13 @@ void _writeRotation(Map<String, dynamic> prop, List<(double, double)> samples) {
     return;
   }
   prop['a'] = 1;
-  prop['k'] = [
+  prop['k'] = easedLinearly([
     for (final (t, value) in kept)
       <String, dynamic>{
         't': t == t.roundToDouble() ? t.round() : t,
         's': [_rounded(value)],
       },
-  ];
+  ]);
 }
 
 double _rounded(double degrees) => (degrees * 1000).round() / 1000;

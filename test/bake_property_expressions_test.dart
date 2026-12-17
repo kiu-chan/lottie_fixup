@@ -7,6 +7,77 @@ Map<String, dynamic> _layer(String name, Map<String, dynamic> ks, {int? ind}) {
   return {'nm': name, 'ind': ?ind, 'ty': 4, 'ks': ks};
 }
 
+Map<String, dynamic> _static(Object value) => {'a': 0, 'k': value};
+
+/// A shape layer holding [shapes].
+Map<String, dynamic> _shapeLayer(
+  String name,
+  List<Map<String, dynamic>> shapes, {
+  int? ind,
+  int? parent,
+  Map<String, dynamic>? ks,
+}) => {
+  'nm': name,
+  'ind': ?ind,
+  'parent': ?parent,
+  'ty': 4,
+  'ks': ks ?? <String, dynamic>{},
+  'shapes': shapes,
+};
+
+/// A group of [items], ended by its [transform] (an identity one if none).
+Map<String, dynamic> _group(
+  String name,
+  List<Map<String, dynamic>> items, {
+  Map<String, dynamic>? transform,
+}) => {
+  'ty': 'gr',
+  'nm': name,
+  'mn': 'ADBE Vector Group',
+  'it': [
+    ...items,
+    transform ??
+        {
+          'ty': 'tr',
+          'nm': 'Transform',
+          'p': _static([0, 0]),
+          'a': _static([0, 0]),
+          's': _static([100, 100]),
+          'r': _static(0),
+          'o': _static(100),
+        },
+  ],
+};
+
+/// A closed square path of [size].
+Map<String, dynamic> _square(num size) => {
+  'i': [
+    [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
+  ],
+  'o': [
+    [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
+  ],
+  'v': [
+    [0, 0],
+    [size, 0],
+    [size, size],
+    [0, size],
+  ],
+  'c': true,
+};
+
+/// Every baked value of [prop], by frame.
+Map<num, List<num>> _bakedValues(Map<String, dynamic> prop) => {
+  for (final kf in (prop['k'] as List).cast<Map<String, dynamic>>())
+    kf['t'] as num: (kf['s'] as List).cast<num>(),
+};
+
 void main() {
   group('bakePropertyExpressions', () {
     test('continuous time-based rotation is sampled every frame', () {
@@ -28,10 +99,15 @@ void main() {
       expect(r['a'], 1);
       final k = (r['k'] as List).cast<Map<String, dynamic>>();
       expect(k.length, 61); // one keyframe per frame, 0..60 inclusive
+      // Linear easing on every keyframe but the last: lottie-web stops
+      // drawing at a keyframe without it.
       expect(k.first, {
         't': 0,
         's': [0],
+        'o': {'x': 0, 'y': 0},
+        'i': {'x': 1, 'y': 1},
       });
+      expect(k.last.keys, unorderedEquals(['t', 's']));
       expect(k.last['t'], 60);
       expect((k.last['s'] as List).first, closeTo(360, 1e-9)); // 2s * 180/s
     });
@@ -351,6 +427,40 @@ void main() {
       expect(distinct.length, greaterThan(1));
     });
 
+    test('posterizeTime() holds each value until the next step', () {
+      final layer = _layer('steps', {
+        'r': {
+          'a': 0,
+          'k': 0,
+          'x': 'var \$bm_rt;\nposterizeTime(10);\n\$bm_rt = time * 100;',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 9,
+        'layers': [layer],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      final k = ((layer['ks']!['r'] as Map)['k'] as List)
+          .cast<Map<String, dynamic>>();
+      // Ten steps a second at 30 fps: a new value every third frame, held
+      // until then.
+      expect(
+        [for (final kf in k) (kf['s'] as List).single],
+        [
+          0, 0, 0, 10, 10, 10, 20, 20, 20, 30, //
+        ],
+      );
+      expect(
+        [for (final kf in k) kf['h']],
+        [
+          null, null, 1, null, null, 1, null, null, 1, null, //
+        ],
+      );
+    });
+
     test('linear() ramps between two values over a time window', () {
       final layer = _layer('fading box', {
         'o': {
@@ -537,6 +647,10 @@ void main() {
       expect(pathProp['a'], 1);
       final k = (pathProp['k'] as List).cast<Map<String, dynamic>>();
       expect(k.length, 31);
+      for (final kf in k.take(30)) {
+        expect(kf['o'], {'x': 0, 'y': 0});
+        expect(kf['i'], {'x': 1, 'y': 1});
+      }
       for (final kf in k) {
         final shape = (kf['s'] as List).single as Map;
         expect(shape['c'], false);
@@ -1019,6 +1133,32 @@ void main() {
       expect((k.last['s'] as List).single, closeTo(8, 1e-9)); // 2 * (2s * 2)
     });
 
+    test('an empty statement Bodymovin leaves in a block is read', () {
+      final layer = _layer('box', {
+        'r': {
+          'a': 0,
+          'k': 0,
+          'x':
+              'var \$bm_rt;\nvar x;\n'
+              'if (time >= 1) {\n    x = 90;\n    ;\n} else {\n    x = 0;\n}\n'
+              '\$bm_rt = x;',
+        },
+      });
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      final values = _bakedValues(layer['ks']!['r'] as Map<String, dynamic>);
+      expect(values[29], [0]);
+      expect(values[30], [90]);
+    });
+
     test('the var Bodymovin declares all of an expression\'s variables in '
         'is read', () {
       // As Bodymovin exports `veloc = 15; amplitude = 65; decay = 4;
@@ -1055,6 +1195,575 @@ void main() {
         (at3['s'] as List).single,
         closeTo(65 * math.sin(15 * 0.1) / math.exp(4 * 0.1), 1e-9),
       );
+    });
+  });
+
+  group('shape contents', () {
+    test("a fill linked to another layer's fill copies its keyframes", () {
+      List<Map<String, dynamic>> colors() => [
+        {
+          'i': {
+            'x': [0.667],
+            'y': [1],
+          },
+          'o': {
+            'x': [0.333],
+            'y': [0],
+          },
+          't': 0,
+          's': [1, 0, 0, 1],
+        },
+        {
+          't': 30,
+          's': [0, 0, 1, 1],
+        },
+      ];
+      final control = _shapeLayer('Color CTRL', [
+        _group('Color A', [
+          {
+            'ty': 'fl',
+            'nm': 'Fill 1',
+            'c': {'a': 1, 'k': colors()},
+            'o': _static(100),
+          },
+        ]),
+      ]);
+      final fill = {
+        'ty': 'fl',
+        'nm': 'Fill 1',
+        'c': {
+          'a': 0,
+          'k': [0, 0, 0, 1],
+          'x':
+              'var \$bm_rt;\n'
+              "\$bm_rt = thisComp.layer('Color CTRL').content('Color A')"
+              ".content('Fill 1').color;",
+        },
+        'o': _static(100),
+      };
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [
+          control,
+          _shapeLayer('Icon', [
+            _group('Shape 1', [fill]),
+          ]),
+        ],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      expect(result.propertiesBaked, 1);
+      expect(fill['c'], {'a': 1, 'k': colors()});
+    });
+
+    test('a stroke reading its own width keeps its keyframes', () {
+      List<Map<String, dynamic>> widths() => [
+        {
+          'i': {
+            'x': [0.667],
+            'y': [1],
+          },
+          'o': {
+            'x': [0.167],
+            'y': [0],
+          },
+          't': 9,
+          's': [2],
+        },
+        {
+          't': 25,
+          's': [6],
+        },
+      ];
+      final stroke = {
+        'ty': 'st',
+        'nm': 'Stroke 1',
+        'c': _static([0, 0, 1, 1]),
+        'o': _static(100),
+        'w': {
+          'a': 1,
+          'k': widths(),
+          // As in LottieFiles' thumb-up emoji.
+          'x':
+              'var \$bm_rt;\nvar \$bm_rt;\n'
+              "\$bm_rt = \$bm_rt = content('Shape 1').content('Stroke 1')"
+              '.strokeWidth;',
+        },
+      };
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [
+          _shapeLayer('Line', [
+            _group('Shape 1', [stroke]),
+          ]),
+        ],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.propertiesBaked, 1);
+      expect(stroke['w'], {'a': 1, 'k': widths()});
+    });
+
+    test("a path linked to another shape's path is copied", () {
+      List<Map<String, dynamic>> morph() => [
+        {
+          'i': {'x': 0.5, 'y': 1},
+          'o': {'x': 0.5, 'y': 0},
+          't': 0,
+          's': [_square(10)],
+        },
+        {
+          't': 30,
+          's': [_square(40)],
+        },
+      ];
+      final path = {
+        'ty': 'sh',
+        'nm': 'Path 1',
+        'ks': {
+          'a': 0,
+          'k': _square(10),
+          'x':
+              'var \$bm_rt;\n'
+              "\$bm_rt = thisComp.layer('Badge').content('Group 1')"
+              ".content('Path 1').path;",
+        },
+      };
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [
+          _shapeLayer('Badge', [
+            _group('Group 1', [
+              {
+                'ty': 'sh',
+                'nm': 'Path 1',
+                'ks': {'a': 1, 'k': morph()},
+              },
+            ]),
+          ]),
+          _shapeLayer('Shadow', [
+            _group('Group 1', [path]),
+          ]),
+        ],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      expect(path['ks'], {'a': 1, 'k': morph()});
+    });
+
+    test("a parent's group, read with After Effects names, is copied", () {
+      List<Map<String, dynamic>> slide() => [
+        {
+          't': 0,
+          's': [0, 0],
+        },
+        {
+          't': 30,
+          's': [50, 20],
+        },
+      ];
+      final parent = _shapeLayer('Path Layer', [
+        _group(
+          'Simple Path',
+          [
+            {'ty': 'sh', 'nm': 'Path 1', 'ks': _static(_square(30))},
+          ],
+          transform: {
+            'ty': 'tr',
+            'p': {'a': 1, 'k': slide()},
+            'a': _static([0, 0]),
+            's': _static([100, 100]),
+            'r': _static(0),
+            'o': _static(100),
+          },
+        ),
+      ], ind: 1);
+      final path = {
+        'ty': 'sh',
+        'nm': 'Path 1',
+        'ks': {
+          'a': 0,
+          'k': _square(5),
+          // As in Telegram's mnemonics sticker, lottie-flutter's example.
+          'x':
+              'var \$bm_rt;\n'
+              "\$bm_rt = parent.content('Simple Path')('Contents')('Path 1')"
+              "('Path');",
+        },
+      };
+      final position = {
+        'a': 0,
+        'k': [0, 0],
+        'x':
+            'var \$bm_rt;\n'
+            "\$bm_rt = parent.content('Simple Path')('Transform')('Position');",
+      };
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [
+          parent,
+          _shapeLayer(
+            'Follower',
+            [
+              _group(
+                'Simple Path',
+                [path],
+                transform: {
+                  'ty': 'tr',
+                  'p': position,
+                  'a': _static([0, 0]),
+                  's': _static([100, 100]),
+                  'r': _static(0),
+                  'o': _static(100),
+                },
+              ),
+            ],
+            ind: 2,
+            parent: 1,
+          ),
+        ],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      expect(path['ks'], _static(_square(30)));
+      expect(position, {'a': 1, 'k': slide()});
+    });
+
+    test('picks shapes by index and match name', () {
+      final line = _shapeLayer('Line', [
+        _group('Shape 1', [
+          {'ty': 'sh', 'nm': 'Path 1', 'ix': 1, 'ks': _static(_square(9))},
+          {
+            'ty': 'st',
+            'nm': 'Stroke 1',
+            'mn': 'ADBE Vector Graphic - Stroke',
+            'c': _static([0.2, 0.4, 0.6, 1]),
+            'o': _static(100),
+            'w': _static(7),
+          },
+        ]),
+      ]);
+      final fill = {
+        'ty': 'fl',
+        'c': {
+          'a': 0,
+          'k': [0, 0, 0, 1],
+          'x':
+              "thisComp.layer('Line').content('ADBE Vector Group')"
+              ".content('ADBE Vector Graphic - Stroke').color",
+        },
+        'o': {
+          'a': 0,
+          'k': 100,
+          // The second item, the group's transform not counted.
+          'x': "thisComp.layer('Line').content(1).content(2).strokeWidth",
+        },
+      };
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [
+          line,
+          _shapeLayer('Dot', [fill]),
+        ],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      expect(fill['c'], _static([0.2, 0.4, 0.6, 1]));
+      expect(fill['o'], _static(7));
+    });
+
+    test('reads shape properties in arithmetic, at other times too', () {
+      final layer = _shapeLayer(
+        'Bar',
+        [
+          _group('Rectangle 1', [
+            {
+              'ty': 'rc',
+              'nm': 'Rectangle Path 1',
+              'p': _static([0, 0]),
+              'r': _static(0),
+              's': {
+                'a': 1,
+                'k': [
+                  {
+                    't': 0,
+                    's': [100, 20],
+                  },
+                  {
+                    't': 60,
+                    's': [40, 20],
+                  },
+                ],
+              },
+            },
+            {
+              'ty': 'tm',
+              'nm': 'Trim Paths 1',
+              's': {
+                'a': 1,
+                'k': [
+                  {
+                    't': 0,
+                    's': [0],
+                  },
+                  {
+                    't': 60,
+                    's': [100],
+                  },
+                ],
+              },
+              'e': _static(100),
+              'o': _static(0),
+            },
+          ]),
+        ],
+        ks: {
+          'r': {
+            'a': 0,
+            'k': 0,
+            'x':
+                'var \$bm_rt;\n'
+                "\$bm_rt = \$bm_div(content('Rectangle 1')"
+                ".content('Rectangle Path 1').size[0], 2);",
+          },
+          'o': {
+            'a': 0,
+            'k': 100,
+            'x':
+                'var \$bm_rt;\nvar inp;\n'
+                "inp = content('Rectangle 1').content('Trim Paths 1').start;\n"
+                '\$bm_rt = linear(inp, 0, 100, 100, 0);',
+          },
+          'sk': {
+            'a': 0,
+            'k': 0,
+            'x':
+                "content('Rectangle 1').content('Trim Paths 1').start"
+                '.valueAtTime(\$bm_sub(time, 1))',
+          },
+        },
+      );
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      final ks = layer['ks'] as Map<String, dynamic>;
+      final rotation = _bakedValues(ks['r'] as Map<String, dynamic>);
+      expect(rotation[0]!.single, closeTo(50, 1e-9));
+      expect(rotation[60]!.single, closeTo(20, 1e-9));
+      final opacity = _bakedValues(ks['o'] as Map<String, dynamic>);
+      expect(opacity[30]!.single, closeTo(50, 1e-9));
+      expect(opacity[60]!.single, closeTo(0, 1e-9));
+      // A second late: the trim's start at frame 30 shows at frame 60.
+      final skew = _bakedValues(ks['sk'] as Map<String, dynamic>);
+      expect(skew[60]!.single, closeTo(50, 1e-9));
+    });
+
+    test('a shape property with its own expression is baked first', () {
+      final end = {'a': 0, 'k': 100, 'x': 'time * 50'};
+      // `ks` comes before `shapes`, so the rotation is reached first.
+      final layer = _shapeLayer(
+        'Loader',
+        [
+          _group('Group 1', [
+            {
+              'ty': 'tm',
+              'nm': 'Trim Paths 1',
+              's': _static(0),
+              'e': end,
+              'o': _static(0),
+            },
+          ]),
+        ],
+        ks: {
+          'r': {
+            'a': 0,
+            'k': 0,
+            'x': "content('Group 1').content('Trim Paths 1').end",
+          },
+        },
+      );
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 60,
+        'layers': [layer],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 2);
+      final rotation = (layer['ks'] as Map<String, dynamic>)['r'];
+      expect(rotation, end);
+      expect(_bakedValues(end)[60]!.single, closeTo(100, 1e-9));
+    });
+
+    test('picks a shape by a name built from a string', () {
+      // As in the Bezier expression samples of lottie-types and relottie.
+      Map<String, dynamic> point(String name, List<num> at) => {
+        'ty': 'el',
+        'nm': name,
+        'p': _static(at),
+        's': _static([4, 4]),
+      };
+      final layer = _shapeLayer(
+        'Curve',
+        [
+          _group('Linear Points', [
+            point('p0', [0, 0]),
+            point('p1', [100, 40]),
+          ]),
+        ],
+        ks: {
+          'p': {
+            'a': 0,
+            'k': [0, 0, 0],
+            'x':
+                'var group = thisLayer.content("Linear Points");\n'
+                'var i = 0;\n'
+                'var from = group.content("p" + i).position;\n'
+                'var to = group.content("p" + (i + 1)).position;\n'
+                'var \$bm_rt = linear(0.25, from, to);',
+          },
+        },
+      );
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 30,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.skippedExpressions, isEmpty);
+      final position = (layer['ks'] as Map<String, dynamic>)['p'];
+      expect(_bakedValues(position as Map<String, dynamic>)[0], [25, 10, 0]);
+    });
+
+    test('a held shape property read in arithmetic jumps where it does', () {
+      // As in the camera icon of Mood-Map: a flicker made of hold keyframes.
+      final flicker = _shapeLayer('Warstwa 8', [
+        _group('Group 3', [
+          {
+            'ty': 'fl',
+            'nm': 'Fill 1',
+            'c': _static([1, 1, 1, 1]),
+            'o': {
+              'a': 1,
+              'k': [
+                {
+                  't': 0,
+                  's': [0],
+                  'h': 1,
+                },
+                {
+                  't': 12,
+                  's': [100],
+                  'h': 1,
+                },
+                {
+                  't': 14,
+                  's': [0],
+                },
+              ],
+            },
+          },
+        ]),
+      ]);
+      final glow = _layer('Glow', {
+        'o': {
+          'a': 0,
+          'k': 49,
+          'x':
+              'var \$bm_rt;\n'
+              "\$bm_rt = \$bm_mul(0.2, thisComp.layer('Warstwa 8')"
+              ".content('Group 3').content('Fill 1').opacity);",
+        },
+      });
+      final doc = {
+        'fr': 24,
+        'ip': 0,
+        'op': 20,
+        'layers': [flicker, glow],
+      };
+
+      expect(bakePropertyExpressions(doc).propertiesBaked, 1);
+      final k = ((glow['ks']!['o'] as Map)['k'] as List)
+          .cast<Map<String, dynamic>>();
+      Map<String, dynamic> at(num t) => k.firstWhere((kf) => kf['t'] == t);
+      // Off up to frame 12, on for two frames, then off: never in between.
+      expect(at(11), {
+        't': 11,
+        's': [0],
+        'h': 1,
+      });
+      expect(at(12)['s'], [20]);
+      expect(at(13), {
+        't': 13,
+        's': [20],
+        'h': 1,
+      });
+      expect(at(14)['s'], [0]);
+      // Unchanging stretches still move on linearly.
+      expect(at(5)['h'], isNull);
+      expect(at(5)['o'], {'x': 0, 'y': 0});
+    });
+
+    test('a shape that is not there is reported, not guessed', () {
+      final layer = _shapeLayer(
+        'Icon',
+        [
+          _group('Shape 1', [
+            {
+              'ty': 'fl',
+              'nm': 'Fill 1',
+              'c': _static([1, 0, 0, 1]),
+            },
+          ]),
+        ],
+        ks: {
+          'o': {
+            'a': 0,
+            'k': 100,
+            'x': "content('Shape 1').content('Fill 2').opacity",
+          },
+        },
+      );
+      final doc = {
+        'fr': 30,
+        'ip': 0,
+        'op': 30,
+        'layers': [layer],
+      };
+
+      final result = bakePropertyExpressions(doc);
+
+      expect(result.propertiesBaked, 0);
+      expect(result.skippedExpressions, [
+        "content('Shape 1').content('Fill 2').opacity",
+      ]);
     });
   });
 

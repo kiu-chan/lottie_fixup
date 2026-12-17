@@ -141,6 +141,15 @@ void main() {
         final turn = _rotationAt(doc, f + 1) - _rotationAt(doc, f);
         expect(turn, inInclusiveRange(-3, 0.01), reason: 'frame $f');
       }
+      // Linear easing on every keyframe but the last, which lottie-web
+      // needs to draw at all.
+      final keyframes = ((_ks(doc)['r'] as Map)['k'] as List)
+          .cast<Map<String, dynamic>>();
+      for (final kf in keyframes.take(keyframes.length - 1)) {
+        expect(kf['o'], {'x': 0, 'y': 0});
+        expect(kf['i'], {'x': 1, 'y': 1});
+      }
+      expect(keyframes.last.keys, unorderedEquals(['t', 's']));
     });
 
     test('unwraps a heading through 180° instead of spinning the long way '

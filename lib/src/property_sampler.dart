@@ -8,6 +8,21 @@ library;
 
 import 'dart:math' as math;
 
+/// [keyframes], values sampled frame by frame (`{"t": .., "s": ..}`), each
+/// set to move on to the next at a constant rate: given the linear easing
+/// (`o`/`i`) that a keyframe needs unless it is the last or held. `lottie`
+/// reads a keyframe without one as linear, but lottie-web stops drawing
+/// the whole animation at it.
+List<Map<String, dynamic>> easedLinearly(List<Map<String, dynamic>> keyframes) {
+  for (var i = 0; i < keyframes.length - 1; i++) {
+    final keyframe = keyframes[i];
+    if (keyframe['h'] == 1) continue;
+    keyframe['o'] = {'x': 0, 'y': 0};
+    keyframe['i'] = {'x': 1, 'y': 1};
+  }
+  return keyframes;
+}
+
 /// The value of [prop] at [frame], one number per dimension. [prop] is an
 /// animatable value — `{"a": 0, "k": value}`, `{"a": 1, "k": [keyframes]}` —
 /// or a position with separated dimensions (`{"s": true, "x": .., "y":

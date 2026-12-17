@@ -5,7 +5,11 @@
 /// their same-layer equivalent (`thisLayer.transform.<prop>`, or bare
 /// `transform.<prop>`) — both plus `.valueAtTime(t)` — a layer's effect
 /// controls (`effect('Slider Control')('Slider')`, on this layer or
-/// another), the layer's `index`/`inPoint`/`outPoint`, the composition's
+/// another), the properties of a shape layer's contents
+/// (`content('Shape 1').content('Stroke 1').strokeWidth`, a group's
+/// `transform`, picked by name or index, or with their After Effects names:
+/// `content('Shape 1')('Transform')('Position')`), the layer's `parent`,
+/// its `index`/`inPoint`/`outPoint`, the composition's
 /// `thisComp.width`/`height`/`duration`/`frameDuration`/`numLayers`, the
 /// `Math.*` namespace (`Math.random()` included), `value` (the property's
 /// own pre-expression value), array literals, and the `random`/`wiggle`/
@@ -230,7 +234,7 @@ const _reservedWords = {'var', 'if', 'else'};
 // --- Parser --------------------------------------------------------------
 //
 // program    := statement*
-// statement  := varDecl | ifStmt | block | assign | exprStmt
+// statement  := varDecl | ifStmt | block | assign | exprStmt | ';'
 // varDecl    := 'var' ident ('=' expr)? (',' ident ('=' expr)?)* ';'?
 // ifStmt     := 'if' '(' expr ')' (block | statement) ('else' (block | statement))?
 // block      := '{' statement* '}'
@@ -294,8 +298,13 @@ class _Parser {
   }
 
   /// One statement, as the nodes it runs as: a `var` that declares several
-  /// variables is one [VarDeclStmt] for each.
+  /// variables is one [VarDeclStmt] for each, and an empty statement (a
+  /// lone `;`, which Bodymovin leaves in a block) none.
   List<StmtNode> _statement() {
+    if (_isPunct(';')) {
+      _pos++;
+      return const [];
+    }
     if (_isKeyword('var')) {
       _pos++;
       final decls = <StmtNode>[];
@@ -569,6 +578,26 @@ class PropertyRef {
   final Map<String, dynamic> prop;
 }
 
+/// What `content(...)` picks from: a shape layer's contents (`shapes`), or
+/// a group's (`it`).
+class ContentsRef {
+  ContentsRef(this.items);
+  final List<dynamic> items;
+}
+
+/// One item of a shape layer's contents, picked with `content(...)`: a
+/// group, a fill, a stroke, a path, a trim... Its properties follow as
+/// members (`.strokeWidth`) or calls with their After Effects name
+/// (`('Stroke Width')`); a group's contents and transform, and a
+/// repeater's transform, the same way.
+class ShapeRef {
+  ShapeRef(this.item);
+  final Map<String, dynamic> item;
+}
+
+/// A transform's properties (a layer's `ks`, a group's `tr` item or a
+/// repeater's `tr`), by the name an expression reads them with, and the
+/// key Lottie keeps each one under.
 const _transformAliasToKey = {
   'position': 'p',
   'rotation': 'r',
@@ -577,7 +606,165 @@ const _transformAliasToKey = {
   'anchorPoint': 'a',
   'skew': 'sk',
   'skewAxis': 'sa',
+  'startOpacity': 'so',
+  'endOpacity': 'eo',
 };
+
+/// Each shape item's properties, by its type (`ty`): the name an
+/// expression reads one with (`.strokeWidth`, as After Effects' pick whip
+/// writes it), and the key Lottie keeps it under.
+const _shapePropertyKeys = <String, Map<String, String>>{
+  'fl': {'color': 'c', 'opacity': 'o'},
+  'st': {'color': 'c', 'opacity': 'o', 'strokeWidth': 'w', 'miterLimit': 'ml2'},
+  'gf': {
+    'startPoint': 's',
+    'endPoint': 'e',
+    'opacity': 'o',
+    'highlightLength': 'h',
+    'highlightAngle': 'a',
+  },
+  'gs': {
+    'startPoint': 's',
+    'endPoint': 'e',
+    'opacity': 'o',
+    'highlightLength': 'h',
+    'highlightAngle': 'a',
+    'strokeWidth': 'w',
+    'miterLimit': 'ml2',
+  },
+  'rc': {'size': 's', 'position': 'p', 'roundness': 'r'},
+  'el': {'size': 's', 'position': 'p'},
+  'sr': {
+    'points': 'pt',
+    'position': 'p',
+    'rotation': 'r',
+    'innerRadius': 'ir',
+    'outerRadius': 'or',
+    'innerRoundness': 'is',
+    'outerRoundness': 'os',
+  },
+  'sh': {'path': 'ks', 'shape': 'ks'},
+  'tm': {'start': 's', 'end': 'e', 'offset': 'o'},
+  'rd': {'radius': 'r'},
+  'rp': {'copies': 'c', 'offset': 'o'},
+  'op': {'amount': 'a', 'miterLimit': 'ml'},
+  'pb': {'amount': 'a'},
+  'tw': {'angle': 'a', 'center': 'c'},
+  'zz': {'size': 's', 'ridgesPerSegment': 'r', 'points': 'pt'},
+};
+
+/// [name] (`strokeWidth`) as After Effects shows it, lowercase (`stroke
+/// width`), to compare with a name an expression picks a property by.
+String _aeName(String name) =>
+    name.replaceAllMapped(RegExp('[A-Z]'), (m) => ' ${m[0]!.toLowerCase()}');
+
+/// [layer]'s contents, for `content(...)`.
+ContentsRef layerContents(Map<String, dynamic> layer) {
+  final shapes = layer['shapes'];
+  if (shapes is! List) throw ExpressionEvalError('layer has no contents');
+  return ContentsRef(shapes);
+}
+
+/// Picks one item of [contents] the way `content(selector)` does: by name
+/// (`nm`), match name (`mn`) or property index (`ix`), and for a number
+/// with none of these, by its 1-based position, a group's transform not
+/// counted.
+ShapeRef selectShape(ContentsRef contents, dynamic selector) {
+  final items = [
+    for (final item in contents.items)
+      if (item is Map<String, dynamic> && item['ty'] != 'tr') item,
+  ];
+  for (final item in items) {
+    if (item['nm'] == selector ||
+        item['mn'] == selector ||
+        (selector is num && item['ix'] == selector)) {
+      return ShapeRef(item);
+    }
+  }
+  if (selector is num && selector >= 1 && selector <= items.length) {
+    return ShapeRef(items[selector.toInt() - 1]);
+  }
+  throw ExpressionEvalError('shape "$selector" not found');
+}
+
+/// The transform of a group (its last `tr` item) or of a repeater, or
+/// null for any other shape item.
+Map<String, dynamic>? _shapeTransform(Map<String, dynamic> item) {
+  if (item['ty'] == 'rp') {
+    final transform = item['tr'];
+    return transform is Map<String, dynamic> ? transform : null;
+  }
+  final items = item['ty'] == 'gr' ? item['it'] : null;
+  if (items is! List) return null;
+  for (final entry in items.reversed) {
+    if (entry is Map<String, dynamic> && entry['ty'] == 'tr') return entry;
+  }
+  return null;
+}
+
+/// `.<name>` on [shape]: one of its properties, or a group's or a
+/// repeater's `transform`.
+dynamic shapeMember(ShapeRef shape, String name) {
+  final item = shape.item;
+  if (name == 'transform') {
+    final transform = _shapeTransform(item);
+    if (transform != null) return TransformRef(transform);
+  }
+  final key = _shapePropertyKeys[item['ty']]?[name];
+  final prop = key == null ? null : item[key];
+  if (prop is Map<String, dynamic>) return PropertyRef(prop);
+  throw ExpressionEvalError('shape "${item['nm']}" has no "$name"');
+}
+
+/// `(selector)` on [shape]: a group's `('Contents')` or `('Transform')`, a
+/// repeater's `('Transform')`, or one of its properties by its After
+/// Effects name (`('Stroke Width')`) or property index.
+dynamic shapeCall(ShapeRef shape, dynamic selector) {
+  final item = shape.item;
+  final group = item['ty'] == 'gr';
+  if (group &&
+      (selector == 'Contents' ||
+          selector == 'ADBE Vectors Group' ||
+          selector == 2)) {
+    final items = item['it'];
+    if (items is List) return ContentsRef(items);
+  }
+  if (selector == 'Transform' ||
+      selector == 'ADBE Vector Transform Group' ||
+      (group && selector == 3)) {
+    final transform = _shapeTransform(item);
+    if (transform != null) return TransformRef(transform);
+  }
+  final prop = _propertyNamed(item, _shapePropertyKeys[item['ty']], selector);
+  if (prop != null) return PropertyRef(prop);
+  throw ExpressionEvalError('shape "${item['nm']}" has no "$selector"');
+}
+
+/// `(selector)` on [transform]: one of its properties by its After Effects
+/// name (`('Position')`) or property index.
+PropertyRef transformCall(TransformRef transform, dynamic selector) {
+  final prop = _propertyNamed(transform.ks, _transformAliasToKey, selector);
+  if (prop != null) return PropertyRef(prop);
+  throw ExpressionEvalError('transform has no "$selector"');
+}
+
+/// The property of [owner] that [selector] names, among [keys]: by its
+/// After Effects name, case ignored, or its property index (`ix`).
+Map<String, dynamic>? _propertyNamed(
+  Map<String, dynamic> owner,
+  Map<String, String>? keys,
+  dynamic selector,
+) {
+  for (final MapEntry(key: name, value: key) in (keys ?? const {}).entries) {
+    final prop = owner[key];
+    if (prop is! Map<String, dynamic>) continue;
+    if ((selector is String && selector.toLowerCase() == _aeName(name)) ||
+        (selector is num && prop['ix'] == selector)) {
+      return prop;
+    }
+  }
+  return null;
+}
 
 /// Per-property evaluation state: everything [runProgram] needs to resolve
 /// `time`, cross-layer references, and the `random`/`wiggle` builtins for
@@ -766,9 +953,13 @@ bool _compare(String op, dynamic l, dynamic r) {
 /// x), two arrays combine element by element (the longer one's extra
 /// elements kept as they are), and an array multiplies or divides by a
 /// number element by element. `%` is JavaScript's remainder, which keeps the
-/// sign of the dividend.
+/// sign of the dividend. `+` with a string joins the two as text, as in
+/// `content('p' + i)`.
 dynamic _applyBinary(String op, dynamic l, dynamic r) {
   if (l is num && r is num) return _numberOp(op, l, r);
+  if (op == '+' && (l is String || r is String)) {
+    return '${_asText(l)}${_asText(r)}';
+  }
   final left = _numberList(l);
   final right = _numberList(r);
   switch (op) {
@@ -797,6 +988,16 @@ dynamic _applyBinary(String op, dynamic l, dynamic r) {
       }
   }
   throw ExpressionEvalError('unsupported operand types for "$op"');
+}
+
+/// [v] as JavaScript writes it into a string: a whole number without a
+/// decimal point.
+String _asText(dynamic v) {
+  if (v is String || v is bool) return '$v';
+  if (v is num) {
+    return v.isFinite && v == v.roundToDouble() ? '${v.round()}' : '$v';
+  }
+  throw ExpressionEvalError('cannot join $v into a string');
 }
 
 num _numberOp(String op, num l, num r) => switch (op) {
@@ -945,8 +1146,9 @@ dynamic _sample(PropertyRef ref, num frame) {
 
 /// Evaluates [node] against [ctx]/[vars]. Returns a `num`, `List<num>`,
 /// `String`, `bool`, or one of [ThisCompRef]/[MathRef]/[LayerRef]/
-/// [EffectRef]/[TransformRef]/[PropertyRef] (only valid as an intermediate
-/// value in a member/call chain — reaching a place that needs a concrete
+/// [EffectRef]/[ContentsRef]/[ShapeRef]/[TransformRef]/[PropertyRef] (only
+/// valid as an intermediate value in a member/call chain, or held in a
+/// variable on the way to one — reaching a place that needs a concrete
 /// value with one of those left over is an error, [PropertyRef] excepted,
 /// which [_force] resolves on demand).
 dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
@@ -968,6 +1170,8 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
           return const ThisCompRef();
         case 'thisLayer':
           return LayerRef(ctx.selfLayer);
+        case 'parent':
+          return _parentOf(ctx.selfLayer, ctx);
         case 'transform':
           return _resolveMember(LayerRef(ctx.selfLayer), 'transform', ctx);
         case 'Math':
@@ -1025,6 +1229,44 @@ dynamic _eval(ExprNode node, EvalContext ctx, Map<String, dynamic> vars) {
   }
 }
 
+/// What [node] refers to when it is only a reference written with literal
+/// names and indexes — `thisComp.layer('Ctrl').content('Shape 1')
+/// .content('Fill 1').color`, `effect('Slider Control')('Slider')`,
+/// `transform.position`... — resolved without evaluating anything else: a
+/// [PropertyRef], or a layer, shape or other reference on the way to one.
+/// Null for any other expression, and for a reference that names nothing.
+dynamic resolveReference(ExprNode node, EvalContext ctx) {
+  if (!_isReference(node)) return null;
+  try {
+    return _eval(node, ctx, const {});
+  } on ExpressionEvalError {
+    return null;
+  }
+}
+
+/// Whether [node] only names a layer or a property: a chain of
+/// `thisComp.layer(...)`, `thisLayer`, `parent`, `transform`, `effect(...)`,
+/// `content(...)` and property names, picked with literal names or indexes.
+bool _isReference(ExprNode node) => switch (node) {
+  IdentNode(:final name) => const {
+    'thisComp',
+    'thisLayer',
+    'transform',
+    'parent',
+  }.contains(name),
+  MemberNode(:final target, :final name) =>
+    name != 'value' && _isReference(target),
+  CallNode(:final callee, :final args) =>
+    args.every((arg) => arg is StrNode || arg is NumNode) &&
+        switch (callee) {
+          IdentNode(:final name) => name == 'content' || name == 'effect',
+          MemberNode(:final target, :final name) =>
+            name != 'valueAtTime' && _isReference(target),
+          _ => _isReference(callee),
+        },
+  _ => false,
+};
+
 dynamic _resolveMember(dynamic target, String name, EvalContext ctx) {
   if (target is LayerRef) {
     final layer = target.layer;
@@ -1043,8 +1285,11 @@ dynamic _resolveMember(dynamic target, String name, EvalContext ctx) {
         return _layerNumber(layer, 'ip') / ctx.fr;
       case 'outPoint':
         return _layerNumber(layer, 'op') / ctx.fr;
+      case 'parent':
+        return _parentOf(layer, ctx);
     }
   }
+  if (target is ShapeRef) return shapeMember(target, name);
   if (target is ThisCompRef) {
     num known(num? value) =>
         value ?? (throw ExpressionEvalError('thisComp.$name is not known'));
@@ -1132,6 +1377,15 @@ dynamic _resolveCall(
     if (target is LayerRef && name == 'effect') {
       return _selectEffect(layerEffects(target.layer), call, ctx, vars);
     }
+    if (name == 'content' && (target is LayerRef || target is ShapeRef)) {
+      final contents = target is LayerRef
+          ? layerContents(target.layer)
+          : shapeCall(target as ShapeRef, 'Contents');
+      if (contents is! ContentsRef) {
+        throw ExpressionEvalError('only a group has contents');
+      }
+      return selectShape(contents, _singleArgument(call, ctx, vars));
+    }
     if (target is EffectRef && name == 'param') {
       return _selectEffect(target, call, ctx, vars);
     }
@@ -1141,6 +1395,11 @@ dynamic _resolveCall(
     switch (callee.name) {
       case 'effect':
         return _selectEffect(layerEffects(ctx.selfLayer), call, ctx, vars);
+      case 'content':
+        return selectShape(
+          layerContents(ctx.selfLayer),
+          _singleArgument(call, ctx, vars),
+        );
       case 'degreesToRadians' || 'radiansToDegrees':
         {
           if (call.args.length != 1) {
@@ -1291,10 +1550,44 @@ dynamic _resolveCall(
       'unsupported function call "${callee.name}(...)"',
     );
   }
-  // `effect('Slider Control')('Slider')`: a call on what a call returned.
+  // `effect('Slider Control')('Slider')` or `content('Shape 1')
+  // ('Transform')`: a call on what a call returned.
   final target = _eval(callee, ctx, vars);
   if (target is EffectRef) return _selectEffect(target, call, ctx, vars);
+  if (target is ContentsRef) {
+    return selectShape(target, _singleArgument(call, ctx, vars));
+  }
+  if (target is ShapeRef) {
+    return shapeCall(target, _singleArgument(call, ctx, vars));
+  }
+  if (target is TransformRef) {
+    return transformCall(target, _singleArgument(call, ctx, vars));
+  }
   throw ExpressionEvalError('unsupported function call');
+}
+
+/// [call]'s one argument's value: what a name or an index picks.
+dynamic _singleArgument(
+  CallNode call,
+  EvalContext ctx,
+  Map<String, dynamic> vars,
+) {
+  if (call.args.length != 1) {
+    throw ExpressionEvalError('expected exactly one argument');
+  }
+  return _force(_eval(call.args.single, ctx, vars), ctx);
+}
+
+/// [layer]'s parent, for `parent`: the layer of the same composition its
+/// `parent` index names.
+LayerRef _parentOf(Map<String, dynamic> layer, EvalContext ctx) {
+  final index = layer['parent'];
+  if (index is num) {
+    for (final candidate in ctx.layers) {
+      if (candidate['ind'] == index) return LayerRef(candidate);
+    }
+  }
+  throw ExpressionEvalError('layer has no parent');
 }
 
 /// Picks the entry of [effect] that [call]'s one argument names.

@@ -133,7 +133,12 @@ and text it misreads.
   other math or via `.valueAtTime(t)`) and the same-layer equivalent
   (`thisLayer.transform.position`, or bare `transform.position`), effect
   controls (`effect('Slider Control')('Slider')`, on the layer itself or
-  another, copied exactly when that's the whole expression), the layer's
+  another, copied exactly when that's the whole expression), the
+  properties of a shape layer's contents
+  (`thisComp.layer('Color CTRL').content('Color A').content('Fill 1').color`,
+  a group's `transform`, a path, on the layer itself, another or its
+  `parent`, picked by name, index or their After Effects names, copied
+  exactly when that's the whole expression), the layer's
   `index`/`inPoint`/`outPoint`, `thisComp.width`/`height`/`duration`/
   `frameDuration`/`numLayers`, the `Math.*` namespace,
   `linear()`/`ease()`/`easeIn()`/`easeOut()`/`clamp()`,
@@ -142,7 +147,9 @@ and text it misreads.
   `random()`/`Math.random()`/`wiggle()` (a deterministic, seeded approximation — After
   Effects' own noise/PRNG can't be reproduced bit-for-bit, but this is
   reproducible across builds and beats a frozen property). A `wiggle()`-only
-  expression on a shape path wiggles each vertex independently.
+  expression on a shape path wiggles each vertex independently. An
+  expression is sampled once a frame, into keyframes with linear easing
+  that every player reads, or hold keyframes where its value jumps.
 - **Bakes auto-orient exactly** — `lottie` orients an auto-oriented layer
   (`"ao": 1`) from where it is a frame before and after, so it only
   approximates the motion path's tangent, and a layer that pauses mid-path
