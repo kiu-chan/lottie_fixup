@@ -407,29 +407,52 @@ void main() {
       expect(await _pixel(fixed, 50, 50), [0, 0, 255, 255]);
     });
 
-    test('is left on a solid at partial opacity', () {
-      final doc = _doc([
-        {
-          'ty': 1,
-          'ind': 1,
-          'nm': 'solid',
-          'ip': 0,
-          'op': 30,
-          'st': 0,
-          'ks': _transform(),
-          'sc': '#ff0000',
-          'sw': 100,
-          'sh': 100,
-          'ef': [_fillEffect(_blue, opacity: 0.5)],
-        },
-      ]);
+    Map<String, dynamic> solid(Map<String, dynamic> fill) => {
+      'ty': 1,
+      'ind': 1,
+      'nm': 'solid',
+      'ip': 0,
+      'op': 30,
+      'st': 0,
+      'ks': _transform(),
+      'sc': '#ff0000',
+      'sw': 100,
+      'sh': 100,
+      'ef': [fill],
+    };
+
+    test('fades a solid as a shape layer, which lottie fades once', () async {
+      final doc = _doc([solid(_fillEffect(_blue, opacity: 0.5))]);
 
       final (fixed, result) = _fixed(doc);
 
-      expect(result.colorEffects.skippedEffects, [
-        'nm=solid: Fill (a solid at partial opacity)',
-      ]);
-      expect(_layerAt(fixed, 0)['sc'], '#ff0000');
+      expect(result.colorEffects.effectsBaked, 1);
+      final layer = _layerAt(fixed, 0);
+      expect(layer['ty'], 4);
+      expect(layer['ks']['o']['k'], 50);
+      expect((layer['shapes'] as List)[1]['c']['k'], [0, 0, 1, 1]);
+      final half = _rectLayer(1, _blue)..['ks'] = _transform(opacity: 50);
+      expect(await _pixel(fixed, 50, 50), await _pixel(_doc([half]), 50, 50));
+    });
+
+    test('animates a solid as a shape layer', () async {
+      final color = {
+        'a': 1,
+        'k': [
+          {'t': 0, 's': _blue},
+          {'t': 30, 's': _white},
+        ],
+      };
+      final doc = _doc([solid(_fillEffect(_blue, colorValue: color))]);
+
+      final (fixed, result) = _fixed(doc);
+
+      expect(result.colorEffects.effectsBaked, 1);
+      final layer = _layerAt(fixed, 0);
+      expect(layer['ty'], 4);
+      expect((layer['shapes'] as List)[1]['c']['k'], color['k']);
+      expect(await _pixel(fixed, 50, 50), [0, 0, 255, 255]);
+      expect(await _pixel(fixed, 50, 50, progress: 1), [255, 255, 255, 255]);
     });
 
     test('recolors text and the colors its animators set', () {

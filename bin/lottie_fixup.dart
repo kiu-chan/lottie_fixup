@@ -422,6 +422,8 @@ List<String> _sanitizeRenderRepairs(SanitizeResult sanitize) => [
         'names',
   if (sanitize.missingFontsDeclared > 0)
     '${sanitize.missingFontsDeclared} undeclared text font(s)',
+  if (sanitize.translucentSolidsConverted > 0)
+    '${sanitize.translucentSolidsConverted} solid layer(s) at partial opacity',
 ];
 
 /// One phrase per kind of track matte repair [mattes] made (or would

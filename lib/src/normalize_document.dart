@@ -492,6 +492,7 @@ class _Normalizer {
     _field(layer, 'sw', _Field.integer);
     _field(layer, 'sh', _Field.integer);
     _field(layer, 'sc', _Field.string);
+    _solidColor(layer);
     _field(layer, 'tt', _Field.listIndex);
     _field(layer, 'bm', _Field.listIndex);
     _field(layer, 'ao', _Field.code);
@@ -519,6 +520,25 @@ class _Normalizer {
     if (shapes != null) _shapes(shapes, 'shapes');
     _text(layer);
     _effects(layer);
+  }
+
+  /// A solid's color as `lottie` reads it: `#` and a hex number, which it
+  /// takes as `#rrggbb` or `#aarrggbb`. It throws on anything else after a
+  /// `#`, which lottie-web paints black, and paints a three-digit color
+  /// (`#f00`) white, which lottie-web paints as the six-digit one.
+  void _solidColor(Map layer) {
+    final color = layer['sc'];
+    if (color is! String || !color.startsWith('#')) return;
+    final hex = color.substring(1);
+    if (int.tryParse(hex, radix: 16) == null) {
+      layer['sc'] = '#000000';
+    } else if (hex.length == 3) {
+      layer['sc'] =
+          '#${[for (final digit in hex.split('')) '$digit$digit'].join()}';
+    } else {
+      return;
+    }
+    counts.mistypedValuesFixed++;
   }
 
   void _transform(Map ks, String path) {

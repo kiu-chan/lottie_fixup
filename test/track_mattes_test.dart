@@ -383,10 +383,16 @@ void main() {
       expect(await _pixel(fixed, 75, 50), _transparent);
     });
 
-    test('of a gray solid is left: lottie squares its opacity', () {
-      final result = fix(_json(luma(solid('#808080'))));
+    test('of a gray solid lets its gray through', () async {
+      final (fixed, result) = _fixed(luma(solid('#808080')));
 
-      expect(result.mattes.lumaMattesLeft, 1);
+      expect(result.mattes.lumaMattesConverted, 1);
+      // As a shape layer, whose opacity `lottie` applies once.
+      expect((_layersOf(fixed)[0] as Map)['ty'], 4);
+      final pixel = await _pixel(fixed, 25, 50);
+      expect(pixel[0], closeTo(128, 2));
+      expect(pixel[3], closeTo(128, 2));
+      expect(await _pixel(fixed, 75, 50), _transparent);
     });
 
     test('of a null layer hides or shows the whole layer', () async {

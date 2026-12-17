@@ -11,7 +11,9 @@
 /// same change made to the colors the layer is drawn in draws the same:
 ///
 ///  * a shape layer's fills, strokes and gradients;
-///  * a solid's color;
+///  * a solid's color — or, under a Fill at partial opacity or with an
+///    animated color, the fill of the shape layer the solid becomes, which
+///    `lottie` fades once where it fades a solid twice;
 ///  * a text layer's fill and stroke colors, and those its animators set;
 ///  * every layer a precomp shows (in a copy of the precomp when another
 ///    layer shows it too), and the drop shadows they cast.
@@ -37,12 +39,10 @@
 ///    Skottie each weigh red, green and blue differently into the
 ///    brightness it maps — unless it maps black and white to one color;
 ///  * a Tint with animated values, a Fill whose opacity and layer opacity
-///    are both animated, a Fill with an animated color over a gradient,
-///    solid or text, or a value still holding an expression;
+///    are both animated, a Fill with an animated color over a gradient or
+///    text, or a value still holding an expression;
 ///  * an image layer, a precomp showing one, or a layer in a precomp
-///    blended in a mode other than normal;
-///  * a solid under a Fill at partial opacity: `lottie` applies a solid's
-///    opacity twice.
+///    blended in a mode other than normal.
 ///
 /// A disabled effect (`"en": 0`) isn't drawn by After Effects, so it isn't
 /// baked. Runs after the expression passes, so an expression driving an
@@ -51,6 +51,7 @@
 library;
 
 import 'normalize_document.dart' show readableValue;
+import 'solid_layers.dart';
 
 /// Result of one [bakeColorEffects] call.
 class ColorEffectBakeResult {
@@ -111,6 +112,12 @@ class _Recolor {
   final num amount;
 
   bool get isFill => color != null;
+
+  /// Whether a Fill's color changes over time.
+  bool get isAnimatedFill {
+    final k = color?['k'];
+    return k is List && k.isNotEmpty && k.first is Map;
+  }
 
   /// [rgb] (0 to 1) as the effect leaves it, or `null` when that depends
   /// on more than the color: the brightness of a color that isn't gray,
@@ -525,18 +532,25 @@ class _Baker {
         int.tryParse(hex, radix: 16) == null) {
       throw const _Skip('an unreadable solid color');
     }
+    if (recolor.isAnimatedFill) {
+      // A solid's color can't change over time; the fill of the shape layer
+      // it becomes can.
+      if (!solidAsShapeLayer(layer, apply: false)) {
+        throw const _Skip('an unreadable solid size');
+      }
+      if (apply) {
+        solidAsShapeLayer(layer);
+        _recolorShapes(layer['shapes'], recolor, apply);
+      }
+      return;
+    }
     final alpha = hex.substring(0, hex.length - 6);
     final rgb = [
       for (var i = hex.length - 6; i < hex.length; i += 2)
         int.parse(hex.substring(i, i + 2), radix: 16) / 255,
     ];
     final mapped =
-        recolor.map(rgb) ??
-        (throw _Skip(
-          recolor.isFill
-              ? 'an animated color over a solid'
-              : "colors that aren't gray",
-        ));
+        recolor.map(rgb) ?? (throw const _Skip("colors that aren't gray"));
     if (apply) layer['sc'] = '#$alpha${mapped.map(_hexByte).join()}';
   }
 
@@ -597,7 +611,11 @@ class _Baker {
     required bool apply,
   }) {
     if (layer['ty'] == 1) {
-      throw const _Skip('a solid at partial opacity');
+      // `lottie` fades a solid twice, and the shape layer it becomes once.
+      if (!solidAsShapeLayer(layer, apply: false)) {
+        throw const _Skip('an unreadable solid size');
+      }
+      if (apply) solidAsShapeLayer(layer);
     }
     final transform = layer['ks'];
     if (transform is! Map) throw const _Skip('no transform');

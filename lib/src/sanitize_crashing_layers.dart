@@ -18,6 +18,7 @@ import 'dart:typed_data' show Float32List;
 
 import 'lottie_web_data.dart';
 import 'normalize_document.dart';
+import 'solid_layers.dart';
 
 /// Lottie layer type for audio layers (`"ty": 6`).
 const int audioLayerType = 6;
@@ -64,6 +65,7 @@ class SanitizeResult {
     this.outOfRangeColorsFixed = 0,
     this.dropShadowNamesFixed = 0,
     this.missingFontsDeclared = 0,
+    this.translucentSolidsConverted = 0,
   });
 
   /// Audio layers (`ty: 6`) removed. These ship without a transform block
@@ -292,10 +294,13 @@ class SanitizeResult {
   /// layer type below 0 or not a whole number, which becomes a null layer
   /// (`3`), as lottie-web plays a layer of a type it doesn't know; an
   /// object or list of the wrong JSON type (`"ks": 0`, `"shapes": {}`) or
-  /// an easing handle `lottie` can't read, removed; and an asset id or
-  /// reference written as a number, which becomes the string `lottie`
-  /// reads it as, so this package's own checks find it. Each of the others
-  /// throws while `lottie` parses the file.
+  /// an easing handle `lottie` can't read, removed; a solid color that
+  /// isn't hex after its `#` (`"#zzzzzz"`), made black as lottie-web paints
+  /// it; and an asset id or reference written as a number, which becomes
+  /// the string `lottie` reads it as, so this package's own checks find
+  /// it. Each of the others throws while `lottie` parses the file. A
+  /// three-digit solid color (`"#f00"`), which `lottie` paints white, is
+  /// written out in six digits too.
   final int mistypedValuesFixed;
 
   /// Entries removed from a list `lottie` reads as objects because they
@@ -390,6 +395,19 @@ class SanitizeResult {
   /// no text.
   final int missingFontsDeclared;
 
+  /// Solid layers whose opacity is between 0 and 100% at some point, each
+  /// turned into a shape layer filling the same rectangle in the same
+  /// color. `lottie` applies a solid's opacity twice, so one at 50% drew at
+  /// 25%, one at 75% at 56%; it fades a shape layer once, as After Effects
+  /// and lottie-web fade the solid. The layer keeps its transform, masks,
+  /// matte, parent and timing; as a shape layer, `lottie` also draws its
+  /// Gaussian Blur or Drop Shadow, which it skipped on a solid. `fix`
+  /// converts again the solids its other passes leave at a partial opacity,
+  /// such as one whose opacity expression it baked; `bakeColorEffects` and
+  /// `fixTrackMattes` convert the solids they fade themselves. Not a crash:
+  /// the file loads, but draws the solid too faint.
+  final int translucentSolidsConverted;
+
   bool get changed =>
       audioLayersRemoved > 0 ||
       emptyPrecompsRemoved > 0 ||
@@ -421,7 +439,8 @@ class SanitizeResult {
       lottieWebLayersRestored > 0 ||
       outOfRangeColorsFixed > 0 ||
       dropShadowNamesFixed > 0 ||
-      missingFontsDeclared > 0;
+      missingFontsDeclared > 0 ||
+      translucentSolidsConverted > 0;
 }
 
 /// Removes crashing/dead layers, assets, masks, and shape content from
@@ -678,6 +697,7 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
   }
 
   final missingFontsDeclared = _declareMissingFonts(doc, assets);
+  final translucentSolidsConverted = _convertTranslucentSolids(doc, assets);
 
   final start = doc['ip'] is num ? doc['ip'] as num : 0;
   final compositionSettingsProblems = <String>[
@@ -726,19 +746,27 @@ SanitizeResult sanitizeCrashingLayers(Map<String, dynamic> doc) {
     outOfRangeColorsFixed: normalized.outOfRangeColorsFixed,
     dropShadowNamesFixed: normalized.dropShadowNamesFixed,
     missingFontsDeclared: missingFontsDeclared,
+    translucentSolidsConverted: translucentSolidsConverted,
   );
 }
 
-/// Runs the repairs counted in [SanitizeResult.tooSmallMovesSnapped] and
-/// [SanitizeResult.zeroRadiusPolygonsFixed] on [doc] again — after
-/// expression baking, whose keyframes can turn out just as degenerate — and
+/// Runs the repairs counted in [SanitizeResult.tooSmallMovesSnapped],
+/// [SanitizeResult.zeroRadiusPolygonsFixed] and
+/// [SanitizeResult.translucentSolidsConverted] on [doc] again — after
+/// `fix`'s other passes, whose baked keyframes can turn out just as
+/// degenerate, and which can leave a solid at a partial opacity — and
 /// returns [result] with what they changed added. Used by `fix`.
-SanitizeResult repairDegeneratePathsAgain(
+SanitizeResult repairAfterFixes(
   SanitizeResult result,
   Map<String, dynamic> doc,
 ) {
   final (snapped, polygons) = _repairDegeneratePaths(doc, afterBaking: true);
-  if (snapped == 0 && polygons == 0) return result;
+  final assets = doc['assets'];
+  final solids = _convertTranslucentSolids(
+    doc,
+    assets is List ? assets : const [],
+  );
+  if (snapped == 0 && polygons == 0 && solids == 0) return result;
   return SanitizeResult(
     audioLayersRemoved: result.audioLayersRemoved,
     emptyPrecompsRemoved: result.emptyPrecompsRemoved,
@@ -773,7 +801,25 @@ SanitizeResult repairDegeneratePathsAgain(
     outOfRangeColorsFixed: result.outOfRangeColorsFixed,
     dropShadowNamesFixed: result.dropShadowNamesFixed,
     missingFontsDeclared: result.missingFontsDeclared,
+    translucentSolidsConverted: result.translucentSolidsConverted + solids,
   );
+}
+
+/// Turns every solid layer `lottie` draws too faint into a shape layer
+/// that draws it right; see [SanitizeResult.translucentSolidsConverted].
+/// Returns how many.
+int _convertTranslucentSolids(Map<String, dynamic> doc, List<dynamic> assets) {
+  var converted = 0;
+  _forEachLayerList(doc, assets, (layers) {
+    for (final layer in layers) {
+      if (layer is Map &&
+          isTranslucentSolid(layer) &&
+          solidAsShapeLayer(layer)) {
+        converted++;
+      }
+    }
+  });
+  return converted;
 }
 
 /// Repairs the keyframes that leave `lottie` measuring an empty path while

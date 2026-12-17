@@ -67,7 +67,9 @@ class FixResult {
 /// matte layer an After Effects 2023 file names, an alpha matte for a luma
 /// one — with the values the bakes left. Last, it repairs any keyframes
 /// the bakes left that `lottie` couldn't draw (see
-/// [SanitizeResult.tooSmallMovesSnapped]). Safe to call repeatedly.
+/// [SanitizeResult.tooSmallMovesSnapped]), and turns a solid they left at
+/// a partial opacity into a shape layer (see
+/// [SanitizeResult.translucentSolidsConverted]). Safe to call repeatedly.
 ///
 /// [options] toggles the parts of the property-expression pass that are
 /// approximations or judgment calls rather than an exact match to After
@@ -86,8 +88,9 @@ FixResult fix(
   final mattes = fixTrackMattes(doc);
   return FixResult(
     // Baked keyframes can hold the same drawing crashes sanitize repairs in
-    // the input, so those repairs run once more on the result.
-    sanitize: repairDegeneratePathsAgain(sanitize, doc),
+    // the input, and the passes can leave a solid at a partial opacity, so
+    // those repairs run once more on the result.
+    sanitize: repairAfterFixes(sanitize, doc),
     bake: bake,
     propertyBake: propertyBake,
     autoOrient: autoOrient,

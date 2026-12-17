@@ -17,6 +17,8 @@
 /// copied matte layer carries its baked values.
 library;
 
+import 'solid_layers.dart';
+
 /// What [fixTrackMattes] changed in a document.
 class TrackMatteResult {
   const TrackMatteResult({
@@ -224,16 +226,23 @@ class _MatteFixer {
     return false;
   }
 
-  /// A solid layer of white, or of black, which turns transparent. Not of
-  /// a gray: `lottie` applies a solid layer's opacity twice, so one that
-  /// takes the gray would come out as its square.
+  /// A solid layer of white; of black, which turns transparent; or of a
+  /// gray, which becomes a shape layer whose fill takes the gray as its
+  /// opacity: `lottie` applies a solid's opacity twice, so the solid would
+  /// come out as its square.
   bool _solidAsAlpha(Map layer, bool changeable) {
     final level = _hexGray(layer['sc']);
     if (level == 1) return true;
-    if (level != 0 || !changeable) return false;
-    final ks = layer['ks'];
-    if (ks is! Map) return false;
-    return _scaleOpacity(ks, 'o', 0) && _scaleOpacity(ks, 'o', 0, apply: true);
+    if (level == null || !changeable) return false;
+    if (level == 0) {
+      final ks = layer['ks'];
+      if (ks is! Map) return false;
+      return _scaleOpacity(ks, 'o', 0) &&
+          _scaleOpacity(ks, 'o', 0, apply: true);
+    }
+    // One gray fill, which [_shapesAsAlpha] always takes.
+    return solidAsShapeLayer(layer) &&
+        _shapesAsAlpha(layer['shapes'] as List, changeable);
   }
 
   /// A shape layer's paints, bottom to top: each white, or black below

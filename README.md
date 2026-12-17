@@ -91,17 +91,21 @@ and text it misreads.
   (lottie-flutter issue #418). A copy of the named layer goes right above.
   `lottie` can't draw a luma matte at all — it draws the matte layer over
   the matted one — so a luma matte whose brightness is its alpha (white,
-  black below any white, one gray fill or gradient) becomes an alpha
-  matte, and any other is reported. A matte layer no layer uses, which lottie-web
-  never draws, is hidden.
-- **Draws colors, drop shadows and text `lottie` misreads** — a color
+  black below any white, one gray fill, gradient or solid) becomes an
+  alpha matte, and any other is reported. A matte layer no layer uses,
+  which lottie-web never draws, is hidden.
+- **Draws colors, solids, drop shadows and text `lottie` misreads** — a color
   channel above 1, which After Effects lets a color run to, makes `lottie`
   read the whole color as 0–255, near black, and a negative channel wraps
   around: each is clamped, as lottie-web does. A Drop Shadow exported from
   After Effects in another language draws no shadow, since `lottie` finds
   its values by their English names: they're renamed. Text whose font the
   file doesn't declare draws nothing: the font is declared, as the first
-  declared font, which lottie-web falls back to.
+  declared font, which lottie-web falls back to. A solid layer at partial
+  opacity draws too faint, 50% as 25%, since `lottie` applies a solid's
+  opacity twice: it becomes a shape layer filling the same rectangle,
+  which `lottie` fades once. A solid color that isn't hex (`#zzzzzz`),
+  which crashes `lottie`, is made black, as lottie-web paints it.
 - **Stops mid-playback `Missing values for keyframe.` crashes** — an
   animated property left with a keyframe that has no end value and nothing
   to borrow one from (its next keyframe has no value either) throws the

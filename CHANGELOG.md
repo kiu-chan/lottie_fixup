@@ -179,11 +179,13 @@
     matte whose brightness is its alpha becomes an alpha matte: one of
     white and black, any black below any white (the black made
     transparent), a precomp of white layers, a null layer, or a single gray
-    fill or gradient (the gray made its opacity). Any other is left as it
-    is and counted in `lumaMattesLeft`, which `diagnose` reports.
+    fill, gradient or solid (the gray made its opacity; a solid becomes a
+    shape layer for it, see `translucentSolidsConverted`). Any other is
+    left as it is and counted in `lumaMattesLeft`, which `diagnose`
+    reports.
   - New `matteLayersHidden`: a matte layer (`td`) no layer uses, which
     lottie-web never draws, is hidden.
-- **Draws colors, drop shadows and text `lottie` misread**, in
+- **Draws colors, solids, drop shadows and text `lottie` misread**, in
   `sanitizeCrashingLayers`:
   - New `outOfRangeColorsFixed`: `lottie` read a fill's or stroke's color
     with a channel above 1 as 0 to 255, so a 0 to 1 color After Effects
@@ -203,6 +205,21 @@
     that font; in a file that declares none, with its own name as its
     family, which Flutter draws in the app's font of that name or its
     default one.
+  - New `translucentSolidsConverted`: `lottie` applies a solid layer's
+    opacity twice, once with the layer and again as it paints the solid,
+    so a solid at 50% drew at 25%, at 75% at 56%. A solid whose opacity is
+    partial at any time becomes a shape layer filling the same rectangle
+    in the same color, which `lottie` fades once, as After Effects and
+    lottie-web fade the solid; it keeps its transform, masks, matte,
+    parent and timing, and `lottie` now also draws a Gaussian Blur or Drop
+    Shadow on it, which it skipped on a solid. `fix` converts again a solid
+    its other passes leave at a partial opacity. A `ValueDelegate` that
+    sets such a solid's color now needs the keypath of its fill,
+    `['<layer>', 'Solid Color']`.
+  - A solid color that isn't hex after its `#` (`"#zzzzzz"`) crashed
+    `lottie`; it's made black, as lottie-web paints it, and counted in
+    `mistypedValuesFixed`. A three-digit one (`"#f00"`), which `lottie`
+    painted white, is written out in six.
 - **Bakes more expressions**: effect controls
   (`effect('Slider Control')('Slider')`, picked by name, match name or
   index, with `.param()` too, on the layer itself or on
@@ -224,10 +241,11 @@
   `Diagnosis.colorEffects`. `lottie` skips both effects, so a layer kept
   the colors it had before them, where lottie-web draws them. A Fill's
   color now becomes that of the layer's fills, strokes and gradient color
-  stops, a solid's color or a text's colors, and its opacity multiplies
-  the layer's (which `lottie` applies to overlapping shapes one by one, as
-  any layer opacity, unless `enableApplyingOpacityToLayers` is set); a Tint
-  maps them between its two colors. An effect on a precomp layer recolors
+  stops, a solid's color (a shape layer's, under a Fill at partial opacity
+  or with an animated color) or a text's colors, and its opacity
+  multiplies the layer's (which `lottie` applies to overlapping shapes one
+  by one, as any layer opacity, unless `enableApplyingOpacityToLayers` is
+  set); a Tint maps them between its two colors. An effect on a precomp layer recolors
   every layer the precomp shows, in a copy of the precomp when another
   layer shows it too, and the drop shadows they cast.
   An effect is baked only when the colors come out as After Effects draws
