@@ -23,12 +23,14 @@
 /// precomp's layers) one by one, so where they overlap they show through
 /// each other — as under any layer opacity — unless the app sets
 /// `LottieOptions(enableApplyingOpacityToLayers: true)`. A baked effect is
-/// removed.
+/// removed — or, when an expression left in the file reads it (see
+/// `effectsReadByExpressions`), made a disabled group of its values that no
+/// player draws over the colors it already changed.
 ///
 /// An effect is baked only when the colors come out as After Effects draws
 /// them; one that wouldn't is listed in
-/// [ColorEffectBakeResult.skippedEffects] and left for
-/// `stripUnsupportedEffects` to remove, as before:
+/// [ColorEffectBakeResult.skippedEffects] and left to
+/// `stripUnsupportedEffects`, as before:
 ///
 ///  * a Fill that fills a mask or is inverted (`Fill Mask`, `All Masks`,
 ///    `Invert`), which lottie-web doesn't draw either;
@@ -52,6 +54,8 @@ library;
 
 import 'normalize_document.dart' show readableValue;
 import 'solid_layers.dart';
+import 'strip_unsupported_effects.dart'
+    show effectsReadByExpressions, keepValuesOnly;
 
 /// Result of one [bakeColorEffects] call.
 class ColorEffectBakeResult {
@@ -146,7 +150,7 @@ class _Recolor {
 }
 
 class _Baker {
-  _Baker(this.doc) {
+  _Baker(this.doc) : _read = effectsReadByExpressions(doc) {
     final assets = doc['assets'];
     if (assets is List) {
       for (final asset in assets) {
@@ -163,6 +167,9 @@ class _Baker {
   }
 
   final Map<String, dynamic> doc;
+
+  /// Whether an expression left in [doc] reads an effect.
+  final bool Function(Map effect) _read;
 
   /// Precomp assets by id.
   final precomps = <String, Map>{};
@@ -246,7 +253,12 @@ class _Baker {
       }
     }
     if (done.isEmpty) return;
-    effects.removeWhere((e) => done.any((d) => identical(d, e)));
+    effects.removeWhere((e) {
+      if (!done.any((d) => identical(d, e))) return false;
+      if (!_read(e as Map)) return true;
+      keepValuesOnly(e);
+      return false;
+    });
     if (effects.isEmpty) layer.remove('ef');
   }
 

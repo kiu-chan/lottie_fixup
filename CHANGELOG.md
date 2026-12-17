@@ -20,6 +20,20 @@
     with separated dimensions (`thisComp.layer('Null').transform.position`)
     was baked as `{"a": null, "k": null}`, which crashed `lottie`. That
     position is now sampled.
+  - Removing the layer effects `lottie` ignores also removed those an
+    expression `fix` couldn't bake still reads: a rig's controls
+    (RubberHose, Limber, Elastic Controller, Joystick 'n Sliders), an icon
+    set's colors. `lottie` runs no expression, but lottie-web does, and it
+    draws nothing at all once one can't find its effect. Such an effect
+    now stays — named in `effect('Name')`, or after the layer's Effects
+    group (`('ADBE Effect Parade')`, or `(4)` as RubberHose reads it), by
+    name or match name; every effect stays once one is read another way —
+    and the CLI lists what it kept. One that mustn't be drawn (disabled, or
+    a Fill or Tint already baked into the colors) stays as a disabled group
+    of its values, which no player draws. On 170 public Lottie files from
+    GitHub, 38 were affected: 24 drew nothing in lottie-web once fixed, and
+    the rest lost motion. All 38 draw again, 22 exactly as their originals
+    do, and `lottie` draws them as before.
 - **Bakes expressions as Bodymovin exports them.** Bodymovin rewrites
   `+ - * / %` into `$bm_sum`/`$bm_sub`/`$bm_mul`/`$bm_div`/`$bm_mod`,
   a minus sign into `$bm_neg`, `instanceof Array` into

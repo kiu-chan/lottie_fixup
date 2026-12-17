@@ -167,6 +167,81 @@ void main() {
     },
   );
 
+  test('keeps the effects an expression it could not bake reads', () {
+    // lottie-web runs that expression, and draws nothing at all once it
+    // can't find its effect.
+    Map<String, dynamic> slider(String name, String value, num k) => {
+      'ty': 5,
+      'nm': name,
+      'mn': 'ADBE Slider Control',
+      'ef': [
+        {
+          'ty': 0,
+          'nm': value,
+          'v': {'a': 0, 'k': k},
+        },
+      ],
+    };
+    final controls = {
+      'ty': 3,
+      'ind': 1,
+      'nm': 'Controls',
+      'ip': 0,
+      'op': 30,
+      'st': 0,
+      'ks': {},
+      'ef': [
+        slider('Speed', 'Slider', 10),
+        slider('Limber', 'Upper Length', 4),
+      ],
+    };
+    final arm = {
+      'ty': 4,
+      'ind': 2,
+      'nm': 'Arm',
+      'ip': 0,
+      'op': 30,
+      'st': 0,
+      'ks': {
+        'r': {
+          'a': 0,
+          'k': 0,
+          'x':
+              'var \$bm_rt;\n\$bm_rt = '
+              "\$bm_mul(thisComp.layer('Controls').effect('Speed')('Slider'), 2);",
+        },
+        'o': {
+          'a': 0,
+          'k': 100,
+          'x':
+              "var \$bm_rt;\nvar ctrl = thisComp.layer('Controls');\n"
+              'var n = 0;\nwhile (n < 3) {\n  n += 1;\n}\n'
+              "\$bm_rt = ctrl.effect('Limber')('Upper Length') * n;",
+        },
+      },
+      'shapes': [],
+    };
+    final doc = {
+      'v': '5.7.0',
+      'fr': 30,
+      'ip': 0,
+      'op': 30,
+      'w': 100,
+      'h': 100,
+      'layers': [controls, arm],
+    };
+
+    final result = fix(doc);
+
+    expect(result.propertyBake.propertiesBaked, 1);
+    expect(result.propertyBake.skippedExpressions, hasLength(1));
+    expect(result.effects.effectNames, ['Speed']);
+    expect(result.effects.keptEffectNames, ['Limber']);
+    expect([for (final e in controls['ef'] as List) e['nm']], ['Limber']);
+    _load(doc);
+    expect(fix(doc).changed, isFalse);
+  });
+
   group('repairs what expression baking leaves lottie unable to draw', () {
     Map<String, dynamic> withShape(Map<String, dynamic> ks, List shapes) => {
       'v': '5.7.0',

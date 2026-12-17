@@ -217,6 +217,42 @@ void main() {
       expect(await _pixel(fixed, 50, 50), [0, 0, 255, 255]);
     });
 
+    test('keeps one an expression left in the file reads, as values no '
+        'player draws', () async {
+      // lottie-web runs the expression, and draws nothing at all once it
+      // can't find the effect; drawn, the Fill would fill a second time.
+      final reader = _rectLayer(
+        2,
+        _red,
+        extra: {
+          'ks': _transform()
+            ..['r'] = {
+              'a': 0,
+              'k': 0,
+              'x':
+                  "var c = thisComp.layer('layer 1').effect('Fill')('Color');\n"
+                  'var n = 0;\nwhile (n < 2) {\n  n += 1;\n}\n'
+                  '\$bm_rt = c[0] * 90;',
+            },
+        },
+      );
+      final doc = _doc([
+        _rectLayer(1, _red, effects: [_fillEffect(_blue)]),
+        reader,
+      ]);
+
+      final (fixed, result) = _fixed(doc);
+
+      expect(result.colorEffects.effectsBaked, 1);
+      expect(result.propertyBake.skippedExpressions, hasLength(1));
+      final effect = (_layerAt(fixed, 0)['ef'] as List).single as Map;
+      expect(effect['nm'], 'Fill');
+      expect(effect['ty'], 5);
+      expect(effect['en'], 0);
+      expect(result.effects.keptEffectNames, ['Fill']);
+      expect(await _pixel(fixed, 50, 50), [0, 0, 255, 255]);
+    });
+
     test('multiplies the layer opacity by its own', () async {
       final doc = _doc([
         _rectLayer(1, _red, effects: [_fillEffect(_blue, opacity: 0.5)]),

@@ -175,7 +175,12 @@ and text it misreads.
   Contrast, Stroke...) — which otherwise put "Lottie doesn't support layer
   effects" in the composition's `warnings`. Gaussian Blur and Drop Shadow,
   which `lottie` does render, are kept, unless disabled: After Effects
-  doesn't draw a disabled effect, but `lottie` does.
+  doesn't draw a disabled effect, but `lottie` does. An effect that an
+  expression left unbaked still reads stays too: lottie-web runs that
+  expression, and draws nothing at all once it can't find the effect. One
+  that mustn't be drawn — disabled, or a Fill or Tint already baked into
+  the colors — stays as a disabled group of its values, which no player
+  draws.
 - **Stops parts blinking out once per loop** — in a precomp cycled by a
   time remap (a walk cycle, say), a layer meant to span the whole cycle but
   starting a frame late or ending a frame early vanishes for that frame of

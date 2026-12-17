@@ -227,7 +227,13 @@ void _printDiagnosis(
     print('  ! auto-orient will be left as-is: $layer');
   }
   for (final effect in report.colorEffects.skippedEffects) {
-    print("  ! Fill/Tint effect lottie can't draw, will be removed: $effect");
+    print("  ! Fill/Tint effect lottie can't draw: $effect");
+  }
+  if (report.effects.keptEffectNames.isNotEmpty) {
+    print(
+      '  ! ${_keptEffectsSummary(report.effects)} will be kept for '
+      'expressions left as-is to read',
+    );
   }
   for (final layer in report.timeRemapGaps.skippedLayers) {
     print('  ! time-remap gap will be left as-is: $layer');
@@ -385,7 +391,13 @@ void _printFix(String label, FixResult result, {required int imagesLocated}) {
     print('  ! skipped auto-orient: $layer');
   }
   for (final effect in result.colorEffects.skippedEffects) {
-    print("  ! removed Fill/Tint effect lottie can't draw: $effect");
+    print("  ! Fill/Tint effect lottie can't draw: $effect");
+  }
+  if (result.effects.keptEffectNames.isNotEmpty) {
+    print(
+      '  ! kept ${_keptEffectsSummary(result.effects)} for expressions '
+      'left as-is to read',
+    );
   }
   for (final layer in result.timeRemapGaps.skippedLayers) {
     print('  ! skipped time-remap gap: $layer');
@@ -499,6 +511,11 @@ List<String> _matteRepairs(TrackMatteResult mattes) => [
   if (mattes.matteLayersHidden > 0)
     '${mattes.matteLayersHidden} unused matte layer(s)',
 ];
+
+/// "3 layer effect(s) (Limber)": the effects kept for expressions.
+String _keptEffectsSummary(EffectStripResult effects) =>
+    '${effects.keptEffectNames.length} layer effect(s) '
+    '(${effects.keptEffectNames.toSet().join(', ')})';
 
 /// "3 layer effect(s) (Slider Control, Tint)", or "1 empty layer effect
 /// list" when only an empty `ef` key goes.

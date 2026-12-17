@@ -60,13 +60,13 @@ class FixResult {
 /// plain rotation keyframes — after the expression passes, so a layer is
 /// oriented along the position they just baked — bakes the Fill and Tint
 /// effects into the colors they change, removes the layer effects `lottie`
-/// ignores, once no expression is left to read them, and finally
-/// extends layers that miss a frame at either end of their precomp's
-/// time-remapped cycle, once a looping time remap is real keyframes, and
-/// rewrites track mattes into the form `lottie` draws — a copy of the
-/// matte layer an After Effects 2023 file names, an alpha matte for a luma
-/// one — with the values the bakes left. Last, it repairs any keyframes
-/// the bakes left that `lottie` couldn't draw (see
+/// ignores but those an expression it couldn't bake still reads, and
+/// finally extends layers that miss a frame at either end of their
+/// precomp's time-remapped cycle, once a looping time remap is real
+/// keyframes, and rewrites track mattes into the form `lottie` draws — a
+/// copy of the matte layer an After Effects 2023 file names, an alpha
+/// matte for a luma one — with the values the bakes left. Last, it repairs
+/// any keyframes the bakes left that `lottie` couldn't draw (see
 /// [SanitizeResult.tooSmallMovesSnapped]), and turns a solid they left at
 /// a partial opacity into a shape layer (see
 /// [SanitizeResult.translucentSolidsConverted]). Safe to call repeatedly.
